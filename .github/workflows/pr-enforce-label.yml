@@ -1,10 +1,10 @@
-name: Shared - Check Version Bump
+name: Shared - PR Enforce Version Label
 
 on:
   workflow_call:
     inputs:
       target_branch:
-        description: 'Base branch against which to compare version changes'
+        description: 'Base branch to check diff against'
         required: false
         type: string
         default: 'main'
@@ -14,7 +14,7 @@ on:
         type: string
         default: 'VERSION'
       needs_bump_label:
-        description: 'Label to apply if version was not updated'
+        description: 'Label to apply if version was not modified'
         required: false
         type: string
         default: 'needs-version-bump'
@@ -25,71 +25,68 @@ permissions:
   pull-requests: write
 
 jobs:
-  validate_version_bump:
+  label_and_request:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
-        uses: actions/checkout@v6
+        uses: actions/checkout@v4
         with:
           fetch-depth: 0
 
-      - name: Skip check for automated release-notes branches
+      - name: Skip labeling for release-notes branches
         if: ${{ startsWith(github.head_ref, 'release-notes/') }}
-        run: echo "PR is from a release-notes branch; skipping version check."
+        run: echo "PR is from a release-notes branch; skipping labeling and review request."
 
       - name: Fetch target branch
         if: ${{ !startsWith(github.head_ref, 'release-notes/') }}
         run: git fetch origin ${{ inputs.target_branch }}:${{ inputs.target_branch }}
 
-      - name: Validate version bump
+      - name: Get changed files
+        id: changes
         if: ${{ !startsWith(github.head_ref, 'release-notes/') }}
-        id: check_diff
         env:
-          VERSION_FILE: ${{ inputs.version_file }}
           TARGET_BRANCH: ${{ inputs.target_branch }}
         run: |
           files=$(git diff --name-only origin/$TARGET_BRANCH...HEAD || true)
-          
-          if echo "$files" | grep -qx "$VERSION_FILE"; then
-            echo "has_bump=true" >> $GITHUB_OUTPUT
-            echo "Version file '$VERSION_FILE' was updated."
-          else
-            echo "has_bump=false" >> $GITHUB_OUTPUT
-            echo "ERROR: $VERSION_FILE was not updated."
-          fi
+          echo "files=$files" >> $GITHUB_OUTPUT
         shell: bash
 
-      - name: Apply PR label and request changes
-        if: ${{ !startsWith(github.head_ref, 'release-notes/') && steps.check_diff.outputs.has_bump == 'false' }}
+      - name: Add label and request changes if version file not modified
+        if: ${{ !startsWith(github.head_ref, 'release-notes/') }}
         uses: actions/github-script@v7
         env:
+          FILES_CHANGED: ${{ steps.changes.outputs.files }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
           VERSION_FILE: ${{ inputs.version_file }}
           LABEL_NAME: ${{ inputs.needs_bump_label }}
-          PR_NUMBER: ${{ github.event.pull_request.number }}
         with:
           script: |
             const { owner, repo } = context.repo;
-            const label = process.env.LABEL_NAME;
+            const filesChanged = (process.env.FILES_CHANGED || '').split(/\s+/).filter(Boolean);
             const versionFile = process.env.VERSION_FILE;
-            const prNumber = parseInt(process.env.PR_NUMBER, 10);
+            const label = process.env.LABEL_NAME;
+
+            if (filesChanged.includes(versionFile)) {
+              core.info(`${versionFile} modified — no action required`);
+              return;
+            }
 
             try {
               await github.rest.issues.getLabel({ owner, repo, name: label });
             } catch (e) {
               await github.rest.issues.createLabel({
                 owner, repo, name: label, color: 'ff0000',
-                description: `PR requires ${versionFile} file bump`
+                description: `PR requires ${versionFile} bump`
               });
             }
 
             await github.rest.issues.addLabels({
-              owner, repo, issue_number: prNumber, labels: [label]
+              owner, repo, issue_number: parseInt(process.env.PR_NUMBER, 10),
+              labels: [label]
             });
 
             await github.rest.pulls.createReview({
-              owner, repo, pull_number: prNumber,
+              owner, repo, pull_number: parseInt(process.env.PR_NUMBER, 10),
               event: 'REQUEST_CHANGES',
-              body: `Please bump the \`${versionFile}\` file in this PR before merging.`
+              body: `Please bump the ${versionFile} file in this PR before merging.`
             });
-
-            core.setFailed(`Version check failed: ${versionFile} was not modified.`);

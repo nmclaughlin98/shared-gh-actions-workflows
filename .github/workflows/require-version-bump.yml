@@ -1,0 +1,92 @@
+name: Shared - PR Enforce Version Label
+
+on:
+  workflow_call:
+    inputs:
+      target_branch:
+        description: 'Base branch to check diff against'
+        required: false
+        type: string
+        default: 'main'
+      version_file:
+        description: 'Path to the version tracking file'
+        required: false
+        type: string
+        default: 'VERSION'
+      needs_bump_label:
+        description: 'Label to apply if version was not modified'
+        required: false
+        type: string
+        default: 'needs-version-bump'
+
+permissions:
+  contents: read
+  issues: write
+  pull-requests: write
+
+jobs:
+  label_and_request:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Skip labeling for release-notes branches
+        if: ${{ startsWith(github.head_ref, 'release-notes/') }}
+        run: echo "PR is from a release-notes branch; skipping labeling and review request."
+
+      - name: Fetch target branch
+        if: ${{ !startsWith(github.head_ref, 'release-notes/') }}
+        run: git fetch origin ${{ inputs.target_branch }}:${{ inputs.target_branch }}
+
+      - name: Get changed files
+        id: changes
+        if: ${{ !startsWith(github.head_ref, 'release-notes/') }}
+        env:
+          TARGET_BRANCH: ${{ inputs.target_branch }}
+        run: |
+          files=$(git diff --name-only origin/$TARGET_BRANCH...HEAD || true)
+          echo "files=$files" >> $GITHUB_OUTPUT
+        shell: bash
+
+      - name: Add label and request changes if version file not modified
+        if: ${{ !startsWith(github.head_ref, 'release-notes/') }}
+        uses: actions/github-script@v7
+        env:
+          FILES_CHANGED: ${{ steps.changes.outputs.files }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          VERSION_FILE: ${{ inputs.version_file }}
+          LABEL_NAME: ${{ inputs.needs_bump_label }}
+        with:
+          script: |
+            const { owner, repo } = context.repo;
+            const filesChanged = (process.env.FILES_CHANGED || '').split(/\s+/).filter(Boolean);
+            const versionFile = process.env.VERSION_FILE;
+            const label = process.env.LABEL_NAME;
+
+            if (filesChanged.includes(versionFile)) {
+              core.info(`${versionFile} modified — no action required`);
+              return;
+            }
+
+            try {
+              await github.rest.issues.getLabel({ owner, repo, name: label });
+            } catch (e) {
+              await github.rest.issues.createLabel({
+                owner, repo, name: label, color: 'ff0000',
+                description: `PR requires ${versionFile} bump`
+              });
+            }
+
+            await github.rest.issues.addLabels({
+              owner, repo, issue_number: parseInt(process.env.PR_NUMBER, 10),
+              labels: [label]
+            });
+
+            await github.rest.pulls.createReview({
+              owner, repo, pull_number: parseInt(process.env.PR_NUMBER, 10),
+              event: 'REQUEST_CHANGES',
+              body: `Please bump the ${versionFile} file in this PR before merging.`
+            });
