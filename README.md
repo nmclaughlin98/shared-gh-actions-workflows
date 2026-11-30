@@ -1,33 +1,83 @@
 # shared-gh-actions-workflows
 
-Repository of shared GitHub Actions workflows intended for reuse across multiple repositories.
+Reusable GitHub Actions workflows for common release and pull request tasks.
 
-## Overview
+## Available workflows
 
-This repository contains reusable GitHub Actions workflow templates and composite actions that teams can reference from their own repositories to keep CI/CD logic consistent and DRY.
+| Workflow | Purpose |
+| --- | --- |
+| `check-version-bump.yml` | Checks that the `package.json` version is greater than the latest matching Git tag. |
+| `draft-release-on-merge.yml` | Publishes a GitHub release and creates a `v{version}` tag when a pull request is merged into `main`. |
+| `update-pr-description.yml` | Updates generated sections in a pull request description with its date, commits, summary, and (when run after a build) selected CI results. |
 
 ## Usage
 
-To consume a workflow from this repository, reference it in your repository's `.github/workflows/` YAML and use the `uses:` syntax with the repository and path. Example:
+Call reusable workflows from workflows in your repository. Replace `main` with a stable tag or commit SHA when you need to pin the shared workflow version.
+
+### Check the package version
 
 ```yaml
-name: CI
-on: [push, pull_request]
+name: Check version
+
+on:
+  pull_request:
+
 jobs:
-  reuse-workflow:
-	uses: niallmclaughlin/shared-gh-actions-workflows/.github/workflows/your-workflow.yml@main
-	with:
-	  some_input: value
+  check-version:
+    uses: nmclaughlin98/shared-gh-actions-workflows/.github/workflows/check-version-bump.yml@main
+    with:
+      package-path: path/to/package.json
+      tag-prefix: v
 ```
 
-Replace `your-workflow.yml` and `main` with the workflow filename and the desired ref (branch, tag, or SHA).
+Both inputs are optional. `package-path` defaults to `package.json`, and `tag-prefix` defaults to `v`. The workflow passes if no matching tags exist; otherwise, the package version must be greater than the latest matching tag.
+
+### Create a release on merge
+
+`draft-release-on-merge.yml` runs when a pull request targeting `main` is closed, and proceeds only when it was merged. It reads the root `package.json` version, creates a tag and release named `v{version}` (for example, `v1.0.0`) at the merge commit, generates release notes, and publishes the release immediately. The workflow requires `contents: write`.
+
+### Update pull request details
+
+```yaml
+name: Update pull request details
+
+on:
+  pull_request:
+  workflow_run:
+    workflows: ["Build"]
+    types: [completed]
+
+jobs:
+  update-description:
+    uses: nmclaughlin98/shared-gh-actions-workflows/.github/workflows/update-pr-description.yml@main
+    permissions:
+      actions: read
+      contents: read
+      pull-requests: write
+```
+
+The pull request body must contain the following unique markers, with the Date heading before the date marker:
+
+```markdown
+## Date
+<!-- pr-date:start -->
+<!-- pr-date:end -->
+
+## Commits
+<!-- pr-commits:start -->
+<!-- pr-commits:end -->
+
+## Summary
+<!-- pr-summary:start -->
+<!-- pr-summary:end -->
+
+## Testing
+<!-- pr-testing:start -->
+<!-- pr-testing:end -->
+```
+
+The workflow fills the date, commit list, and summary from the pull request. On `workflow_run`, it also updates testing results for recognized build steps. Its optional `script-path` input defaults to `.github/scripts/update-pr-body.cjs`.
 
 ## Contributing
 
-1. Open a PR against this repository with your new workflow or improvements.
-2. Add or update the README section describing the workflow's inputs/outputs and intended usage.
-3. Ensure workflows are well-documented and include example usage.
-
-## License
-
-This repository does not contain a license file. Add one if you intend to reuse these workflows across organizations or open source them.
+Open a pull request with workflow changes. Update this README when adding or changing a reusable workflow, including its inputs, required permissions, and an example caller.
