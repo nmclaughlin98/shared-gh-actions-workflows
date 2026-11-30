@@ -3,11 +3,20 @@ name: Reusable Update PR Description
 on:
   workflow_call:
     inputs:
+      shared-repo:
+        description: 'Owner/repo of the shared workflows repository'
+        required: false
+        type: string
+        default: 'nmclaughlin98/shared-gh-actions-workflows'
       script-path:
         description: 'Path to the Node script inside the shared workflows repo'
         required: false
         type: string
         default: '.github/scripts/update-pr-body.cjs'
+    secrets:
+      SHARED_REPO_TOKEN:
+        description: 'Optional PAT with Contents:Read if the shared workflows repo is private'
+        required: false
 
 permissions:
   actions: read
@@ -18,19 +27,12 @@ jobs:
   update-description:
     runs-on: ubuntu-latest
     steps:
-      - name: Resolve shared workflows repository
-        id: shared-repo
-        env:
-          WORKFLOW_REF: ${{ github.workflow_ref }}
-        run: |
-          REPO=$(echo "$WORKFLOW_REF" | cut -d'/' -f1,2)
-          echo "repo=$REPO" >> "$GITHUB_OUTPUT"
-
       - name: Check out trusted shared workflow revision
         uses: actions/checkout@v7
         with:
-          repository: ${{ steps.shared-repo.outputs.repo }}
+          repository: ${{ inputs.shared-repo }}
           ref: ${{ github.workflow_sha }}
+          token: ${{ secrets.SHARED_REPO_TOKEN || github.token }}
           path: .shared-workflows
           persist-credentials: false
 
