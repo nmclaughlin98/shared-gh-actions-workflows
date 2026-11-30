@@ -1,0 +1,53 @@
+name: Reusable Check Version Bump
+
+on:
+  workflow_call:
+    inputs:
+      package-path:
+        description: 'Path to package.json relative to repo root'
+        required: false
+        type: string
+        default: 'package.json'
+      tag-prefix:
+        description: 'Git tag prefix (e.g., v)'
+        required: false
+        type: string
+        default: 'v'
+
+jobs:
+  verify-version:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout code with full tag history
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Compare package.json version against latest Git tag
+        env:
+          PKG_PATH: ${{ inputs.package-path }}
+          TAG_PREFIX: ${{ inputs.tag-prefix }}
+        run: |
+          PKG_VERSION=$(jq -r .version "$PKG_PATH")
+          LATEST_TAG=$(git tag --list "${TAG_PREFIX}*" --sort=-v:refname | head -n 1 | sed "s/^${TAG_PREFIX}//")
+
+          echo "Current $PKG_PATH version: $PKG_VERSION"
+          echo "Latest Git tag version:   ${LATEST_TAG:-none}"
+
+          if [ -z "$LATEST_TAG" ]; then
+            echo "No existing tags found. Passing check."
+            exit 0
+          fi
+
+          node -e '
+            const [curr, latest] = process.argv.slice(1).map(v => v.split(".").map(Number));
+            for (let i = 0; i < 3; i++) {
+              if ((curr[i] || 0) > (latest[i] || 0)) process.exit(0);
+              if ((curr[i] || 0) < (latest[i] || 0)) {
+                console.error(`❌ Version ${process.argv[1]} is lower than latest tag ${process.argv[2]}`);
+                process.exit(1);
+              }
+            }
+            console.error(`❌ Version ${process.argv[1]} is identical to latest tag ${process.argv[2]}. Bump package.json before merging.`);
+            process.exit(1);
+          ' "$PKG_VERSION" "$LATEST_TAG"
