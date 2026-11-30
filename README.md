@@ -7,12 +7,12 @@ Reusable GitHub Actions workflows for common release and pull request tasks.
 | Workflow | Purpose |
 | --- | --- |
 | `check-version-bump.yml` | Checks that the `package.json` version is greater than the latest matching Git tag. |
-| `draft-release-on-merge.yml` | Creates a GitHub release using the version in `package.json`. |
+| `draft-release-on-merge.yml` | Publishes a GitHub release and creates a `v{version}` tag when a pull request is merged into `main`. |
 | `update-pr-description.yml` | Updates generated sections in a pull request description with its date, commits, summary, and (when run after a build) selected CI results. |
 
 ## Usage
 
-Call a reusable workflow from a workflow in your repository. Replace `main` with a stable tag or commit SHA when you need to pin the shared workflow version.
+Call reusable workflows from workflows in your repository. Replace `main` with a stable tag or commit SHA when you need to pin the shared workflow version.
 
 ### Check the package version
 
@@ -32,27 +32,9 @@ jobs:
 
 Both inputs are optional. `package-path` defaults to `package.json`, and `tag-prefix` defaults to `v`. The workflow passes if no matching tags exist; otherwise, the package version must be greater than the latest matching tag.
 
-### Create a release
+### Create a release on merge
 
-```yaml
-name: Create release
-
-on:
-  push:
-    branches: [main]
-
-jobs:
-  release:
-    uses: nmclaughlin98/shared-gh-actions-workflows/.github/workflows/draft-release-on-merge.yml@main
-    with:
-      package-path: path/to/package.json
-      tag-prefix: v
-      draft: true
-    permissions:
-      contents: write
-```
-
-The workflow names the release and tag from the package version, with the optional prefix. It generates release notes and creates a draft by default. Available inputs are `package-path` (default `package.json`), `tag-prefix` (default `v`), `release-body` (default empty), and `draft` (default `true`). The caller must grant `contents: write`.
+`draft-release-on-merge.yml` runs when a pull request targeting `main` is closed, and proceeds only when it was merged. It reads the root `package.json` version, creates a tag and release named `v{version}` (for example, `v1.0.0`) at the merge commit, generates release notes, and publishes the release immediately. The workflow requires `contents: write`.
 
 ### Update pull request details
 
