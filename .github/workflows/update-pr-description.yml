@@ -1,0 +1,41 @@
+name: Reusable Update PR Description
+
+on:
+  workflow_call:
+    inputs:
+      script-path:
+        description: 'Path to the Node script inside the shared workflows repo'
+        required: false
+        type: string
+        default: '.github/scripts/update-pr-body.cjs'
+
+permissions:
+  actions: read
+  contents: read
+  pull-requests: write
+
+jobs:
+  update-description:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Resolve shared workflows repository
+        id: shared-repo
+        env:
+          WORKFLOW_REF: ${{ github.workflow_ref }}
+        run: |
+          REPO=$(echo "$WORKFLOW_REF" | cut -d'/' -f1,2)
+          echo "repo=$REPO" >> "$GITHUB_OUTPUT"
+
+      - name: Check out trusted shared workflow revision
+        uses: actions/checkout@v7
+        with:
+          repository: ${{ steps.shared-repo.outputs.repo }}
+          ref: ${{ github.workflow_sha }}
+          path: .shared-workflows
+          persist-credentials: false
+
+      - name: Update generated PR details
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          SCRIPT_PATH: ${{ inputs.script-path }}
+        run: node ".shared-workflows/$SCRIPT_PATH"

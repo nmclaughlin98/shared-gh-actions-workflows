@@ -1,0 +1,50 @@
+name: Reusable Draft Release
+
+on:
+  workflow_call:
+    inputs:
+      package-path:
+        description: 'Path to package.json relative to repo root'
+        required: false
+        type: string
+        default: 'package.json'
+      tag-prefix:
+        description: 'Git tag prefix'
+        required: false
+        type: string
+        default: 'v'
+      release-body:
+        description: 'Optional release body text (e.g. PR description)'
+        required: false
+        type: string
+        default: ''
+      draft:
+        description: 'Create as a draft release'
+        required: false
+        type: boolean
+        default: true
+
+permissions:
+  contents: write
+
+jobs:
+  draft-release:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v7
+
+      - name: Get version from package.json
+        id: pkg
+        env:
+          PKG_PATH: ${{ inputs.package-path }}
+        run: echo "version=$(jq -r .version "$PKG_PATH")" >> "$GITHUB_OUTPUT"
+
+      - name: Create Release
+        uses: softprops/action-gh-release@v3
+        with:
+          tag_name: ${{ inputs.tag-prefix }}${{ steps.pkg.outputs.version }}
+          name: "${{ inputs.tag-prefix }}${{ steps.pkg.outputs.version }}"
+          body: ${{ inputs.release-body }}
+          draft: ${{ inputs.draft }}
+          generate_release_notes: true
