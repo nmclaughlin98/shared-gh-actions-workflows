@@ -110,10 +110,21 @@ function buildPullRequestBody(body, commits, createdAt, jobs) {
     const withCommits = replaceMarkedSection(withDate, commitsMarker, formatCommits(commits));
     if (withCommits == null) return null;
 
-    const withSummary = replaceMarkedSection(withCommits, summaryMarker, formatSummary(commits));
-    if (withSummary == null) return null;
+    let result = withCommits;
 
-    return replaceMarkedSection(withSummary, testingMarker, formatTesting(jobs));
+    if (result.includes(`<!-- ${summaryMarker}:start -->`)) {
+        const withSummary = replaceMarkedSection(result, summaryMarker, formatSummary(commits));
+        if (withSummary == null) return null;
+        result = withSummary;
+    }
+
+    if (result.includes(`<!-- ${testingMarker}:start -->`)) {
+        const withTesting = replaceMarkedSection(result, testingMarker, formatTesting(jobs));
+        if (withTesting == null) return null;
+        result = withTesting;
+    }
+
+    return result;
 }
 
 async function requestJson(url, token, options = {}) {
