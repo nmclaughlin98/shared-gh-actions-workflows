@@ -8,6 +8,11 @@ on:
         required: false
         type: string
         default: 'nmclaughlin98/shared-gh-actions-workflows'
+      shared-ref:
+        description: 'Branch, tag, or SHA of the shared workflows repository'
+        required: false
+        type: string
+        default: 'main'
       script-path:
         description: 'Path to the Node script inside the shared workflows repo'
         required: false
@@ -31,7 +36,7 @@ jobs:
         uses: actions/checkout@v7
         with:
           repository: ${{ inputs.shared-repo }}
-          ref: ${{ github.workflow_sha }}
+          ref: ${{ inputs.shared-ref }}
           token: ${{ secrets.SHARED_REPO_TOKEN || github.token }}
           path: .shared-workflows
           persist-credentials: false
