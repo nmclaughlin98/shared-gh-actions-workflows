@@ -1,4 +1,5 @@
 const fs = require('node:fs/promises');
+const path = require('node:path');
 
 const commitsMarker = 'pr-commits';
 const dateMarker = 'pr-date';
@@ -28,16 +29,159 @@ function formatCommits(commits) {
         .join('\n');
 }
 
-function formatSummary(commits) {
-    if (!commits.length) return '- No summary yet.';
+function categorizeFile(filename) {
+    const lower = filename.toLowerCase();
 
-    return commits
-        .map((commit) => {
-            const subject = commit.commit.message.split(/\r?\n/, 1)[0].trim() || '(empty commit message)';
+    if (lower.startsWith('.github/')) return 'CI & Workflows';
+    if (/(^|\/)(test|tests|__tests__|spec|specs)\//i.test(lower) || /\.(test|spec)\.[^.]+$/i.test(lower)) {
+        return 'Tests';
+    }
+    if (/(^|\/)(cdk|infra|infrastructure|terraform|cloudformation)\//i.test(lower) || lower.endsWith('.tf')) {
+        return 'Infrastructure';
+    }
+    if (/\.(md|mdx|txt)$/i.test(lower) || lower.startsWith('docs/')) return 'Documentation';
+    if (/\.(tsx|jsx|css|scss|html|svg)$/i.test(lower) || lower.includes('/components/')) {
+        return 'UI & Components';
+    }
+    if (/(package(-lock)?\.json|tsconfig.*\.json|\.eslintrc.*|eslint\.config\..*|vite\.config\..*)$/i.test(lower)) {
+        return 'Dependencies & Config';
+    }
 
-            return `- ${escapeHtml(subject)}`;
-        })
+    return 'Core Logic';
+}
+
+function formatDeterministicSummary(commits, files) {
+    if (!commits.length && !files.length) return '- No changes recorded yet.';
+
+    const totalAdditions = files.reduce((sum, file) => sum + (file.additions || 0), 0);
+    const totalDeletions = files.reduce((sum, file) => sum + (file.deletions || 0), 0);
+    const commitLabel = `${commits.length} commit${commits.length === 1 ? '' : 's'}`;
+    const fileLabel = `${files.length} file${files.length === 1 ? '' : 's'}`;
+
+    const header = files.length
+        ? `Updated **${fileLabel}** (\`+${totalAdditions}\` / \`-${totalDeletions}\` lines) across **${commitLabel}**:`
+        : `Summary across **${commitLabel}**:`;
+
+    if (!files.length) {
+        return [
+            header,
+            ...commits.map((commit) => {
+                const subject = commit.commit.message.split(/\r?\n/, 1)[0].trim() || '(empty commit message)';
+
+                return `- ${escapeHtml(subject)}`;
+            }),
+        ].join('\n');
+    }
+
+    const grouped = new Map();
+
+    for (const file of files) {
+        const category = categorizeFile(file.filename);
+        const list = grouped.get(category) || [];
+        list.push(file);
+        grouped.set(category, list);
+    }
+
+    const categoryLines = [...grouped.entries()].map(([category, groupFiles]) => {
+        const previewNames = groupFiles
+            .slice(0, 3)
+            .map((file) => `\`${escapeHtml(path.basename(file.filename))}\``)
+            .join(', ');
+        const remainder = groupFiles.length > 3 ? `, and ${groupFiles.length - 3} more` : '';
+        const countLabel = `${groupFiles.length} file${groupFiles.length === 1 ? '' : 's'}`;
+
+        return `- **${category}:** Updated ${countLabel} (${previewNames}${remainder})`;
+    });
+
+    return [header, ...categoryLines].join('\n');
+}
+
+async function generateAiSummary(token, pullRequest, commits, files) {
+    const endpoint = process.env.GITHUB_MODELS_URL || 'https://models.github.ai/inference/chat/completions';
+    const model = process.env.GITHUB_MODELS_MODEL || 'openai/gpt-4o-mini';
+
+    const commitLines = commits
+        .slice(0, 30)
+        .map((commit) => `- ${commit.commit.message.trim()}`)
         .join('\n');
+
+    const fileLines = files
+        .slice(0, 40)
+        .map((file) => {
+            const patchSnippet = file.patch ? `\n${file.patch.slice(0, 500)}` : '';
+
+            return `File: ${file.filename} (${file.status}, +${file.additions}/-${file.deletions})${patchSnippet}`;
+        })
+        .join('\n---\n');
+
+    const prompt = [
+        'Write a concise, plain-English summary of this pull request for a software engineer.',
+        'Focus on what changed and why, rather than quoting commit hashes or listing every file verbatim.',
+        'Output 1 short paragraph (2-3 sentences) or up to 4 concise Markdown bullet points. Do not include a heading.',
+        '',
+        `PR Title: ${pullRequest.title || '(untitled)'}`,
+        '',
+        'Commits:',
+        commitLines || '(none)',
+        '',
+        'Changed files and diff excerpts:',
+        fileLines || '(none)',
+    ].join('\n');
+
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 15_000);
+
+    try {
+        const response = await fetch(endpoint, {
+            method: 'POST',
+            signal: controller.signal,
+            headers: {
+                Accept: 'application/vnd.github+json',
+                Authorization: `Bearer ${token}`,
+                'Content-Type': 'application/json',
+                'X-GitHub-Api-Version': '2022-11-28',
+            },
+            body: JSON.stringify({
+                model,
+                messages: [
+                    {
+                        role: 'system',
+                        content: 'You write clear, accurate, concise pull request summaries in plain UK English.',
+                    },
+                    {
+                        role: 'user',
+                        content: prompt,
+                    },
+                ],
+                temperature: 0.2,
+                max_tokens: 250,
+            }),
+        });
+
+        if (!response.ok) {
+            const errText = await response.text();
+            throw new Error(`GitHub Models API failed (${response.status}): ${errText.slice(0, 200)}`);
+        }
+
+        const data = await response.json();
+        const content = data?.choices?.[0]?.message?.content?.trim();
+
+        if (!content) throw new Error('GitHub Models returned an empty summary.');
+
+        return content;
+    } finally {
+        clearTimeout(timeout);
+    }
+}
+
+async function formatSummary(token, pullRequest, commits, files) {
+    try {
+        return await generateAiSummary(token, pullRequest, commits, files);
+    } catch (error) {
+        console.warn(`AI summary unavailable (${error.message}); using deterministic file summary.`);
+
+        return formatDeterministicSummary(commits, files);
+    }
 }
 
 function formatTesting(jobs) {
@@ -85,7 +229,7 @@ function replaceMarkedSection(body, markerName, content) {
     return `${body.slice(0, startIndex + startMarker.length)}\n${content}\n${body.slice(endIndex)}`;
 }
 
-function buildPullRequestBody(body, commits, createdAt, jobs) {
+async function buildPullRequestBody(body, commits, createdAt, jobs, summaryContent) {
     const date = new Date(createdAt);
 
     if (Number.isNaN(date.getTime())) throw new Error('Pull request creation date is invalid.');
@@ -113,7 +257,7 @@ function buildPullRequestBody(body, commits, createdAt, jobs) {
     let result = withCommits;
 
     if (result.includes(`<!-- ${summaryMarker}:start -->`)) {
-        const withSummary = replaceMarkedSection(result, summaryMarker, formatSummary(commits));
+        const withSummary = replaceMarkedSection(result, summaryMarker, summaryContent);
         if (withSummary == null) return null;
         result = withSummary;
     }
@@ -154,6 +298,31 @@ async function requestJson(url, token, options = {}) {
     }
 
     return data;
+}
+
+async function fetchPaginated(baseUrl, token) {
+    const items = [];
+    let page = 1;
+
+    while (true) {
+        const separator = baseUrl.includes('?') ? '&' : '?';
+        const pageItems = await requestJson(
+            `${baseUrl}${separator}per_page=${pageSize}&page=${page}`,
+            token,
+        );
+
+        if (!Array.isArray(pageItems)) {
+            throw new Error(`GitHub returned an invalid paginated list for ${baseUrl}.`);
+        }
+
+        items.push(...pageItems);
+
+        if (pageItems.length < pageSize) break;
+
+        page += 1;
+    }
+
+    return items;
 }
 
 async function main() {
@@ -206,27 +375,27 @@ async function main() {
         throw new Error('This workflow requires a pull_request or workflow_run event.');
     }
 
-    const commits = [];
-    let page = 1;
-
-    while (true) {
-        const pageCommits = await requestJson(
-            `${apiUrl}/repos/${repositoryPath}/pulls/${pullRequest.number}/commits?per_page=${pageSize}&page=${page}`,
-            token,
-        );
-
-        if (!Array.isArray(pageCommits))
-            throw new Error('GitHub returned an invalid pull request commit list.');
-
-        commits.push(...pageCommits);
-
-        if (pageCommits.length < pageSize) break;
-
-        page += 1;
-    }
-
     const body = pullRequest.body || '';
-    const updatedBody = buildPullRequestBody(body, commits, pullRequest.created_at, jobs);
+    const hasSummaryMarker = body.includes(`<!-- ${summaryMarker}:start -->`);
+
+    const [commits, files] = await Promise.all([
+        fetchPaginated(`${apiUrl}/repos/${repositoryPath}/pulls/${pullRequest.number}/commits`, token),
+        hasSummaryMarker
+            ? fetchPaginated(`${apiUrl}/repos/${repositoryPath}/pulls/${pullRequest.number}/files`, token)
+            : Promise.resolve([]),
+    ]);
+
+    const summaryContent = hasSummaryMarker
+        ? await formatSummary(token, pullRequest, commits, files)
+        : '';
+
+    const updatedBody = await buildPullRequestBody(
+        body,
+        commits,
+        pullRequest.created_at,
+        jobs,
+        summaryContent,
+    );
 
     if (updatedBody == null) {
         console.warn('PR body markers are missing or duplicated; generated sections were not updated.');
@@ -258,8 +427,11 @@ if (require.main === module) {
 
 module.exports = {
     buildPullRequestBody,
+    categorizeFile,
     formatCommits,
+    formatDeterministicSummary,
     formatSummary,
     formatTesting,
+    generateAiSummary,
     replaceMarkedSection,
 };
