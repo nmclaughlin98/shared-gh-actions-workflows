@@ -26,6 +26,7 @@ on:
 permissions:
   actions: read
   contents: read
+  models: read
   pull-requests: write
 
 jobs:
