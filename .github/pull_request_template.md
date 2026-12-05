@@ -8,7 +8,7 @@
 <!-- pr-commits:start -->
 <!-- pr-commits:end -->
 
-## History
+## Summary
 <!-- pr-summary:start -->
 <!-- Add a brief summary if useful. -->
 <!-- pr-summary:end -->

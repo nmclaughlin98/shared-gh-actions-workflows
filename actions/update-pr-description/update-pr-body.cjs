@@ -162,61 +162,63 @@ function formatCommits(commits, repositoryUrl = '') {
         .join('\n');
 }
 
-function formatCommitDetailsList(rawDetails) {
-    const lines = rawDetails.split(/\r?\n/);
-    const formattedLines = [];
-    let insideFileSection = false;
+function parseCommitFileSections(rawDetails) {
+    const sections = new Map();
+    let currentFile = null;
+    let currentBullets = [];
 
-    for (const line of lines) {
+    const flush = () => {
+        if (currentFile && currentBullets.length > 0) {
+            sections.set(currentFile, currentBullets);
+        }
+    };
+
+    for (const line of rawDetails.split(/\r?\n/)) {
         const trimmed = line.trim();
-
         if (!trimmed) continue;
 
         const headingMatch = trimmed.match(/^##\s+(.+)$/);
         if (headingMatch) {
-            const safeHeading = headingMatch[1].trim().replace(/`/g, "'");
-            formattedLines.push(`- **\`${safeHeading}\`**`);
-            insideFileSection = true;
+            flush();
+            currentFile = headingMatch[1].trim().replace(/`/g, "'");
+            currentBullets = [];
             continue;
         }
 
-        if (insideFileSection && /^[-*]\s+/.test(trimmed)) {
-            formattedLines.push(`  ${trimmed}`);
-            continue;
+        if (currentFile && /^[-*]\s+/.test(trimmed)) {
+            currentBullets.push(`  ${trimmed}`);
         }
-
-        insideFileSection = false;
-        formattedLines.push(line);
     }
 
-    return formattedLines.join('\n');
+    flush();
+
+    return sections;
 }
 
 function formatCommitDetailsSummary(commits, repositoryUrl = '') {
-    const entries = commits
-        .map((commit) => {
-            const lines = commit.commit.message.split(/\r?\n/);
-            const subject = (lines[0] || '').trim() || '(empty commit message)';
-            const rawDetails = lines.slice(1).join('\n').trim();
-            const details = formatCommitDetailsList(rawDetails);
+    const latestByFile = new Map();
 
-            return {
-                shaLink: formatCommitShaLink(commit, repositoryUrl),
-                subject,
-                details,
-            };
-        })
-        .filter((entry) => entry.details.length > 0);
+    for (const commit of commits) {
+        const lines = commit.commit.message.split(/\r?\n/);
+        const rawDetails = lines.slice(1).join('\n').trim();
+        if (!rawDetails) continue;
 
-    if (!entries.length) return '';
+        const fileSections = parseCommitFileSections(rawDetails);
+        const shaLink = formatCommitShaLink(commit, repositoryUrl);
 
-    return entries
-        .map((entry) => {
-            const safeSubject = escapeHtml(entry.subject.replace(/`/g, "'"));
+        for (const [filePath, bullets] of fileSections.entries()) {
+            // Re-setting overwrites older entries so only the latest commit's changes remain per file
+            latestByFile.delete(filePath);
+            latestByFile.set(filePath, { shaLink, bullets });
+        }
+    }
 
-            return `### ${safeSubject} (${entry.shaLink})\n\n${entry.details}`;
-        })
-        .join('\n\n');
+    if (!latestByFile.size) return '';
+
+    return [...latestByFile.entries()]
+        .sort(([a], [b]) => a.localeCompare(b))
+        .map(([filePath, { shaLink, bullets }]) => `- **\`${filePath}\`** (${shaLink})\n${bullets.join('\n')}`)
+        .join('\n');
 }
 
 function categorizeFile(filename) {
@@ -651,7 +653,6 @@ module.exports = {
     categorizeFile,
     extractExistingSection,
     extractTopPreamble,
-    formatCommitDetailsList,
     formatCommitDetailsSummary,
     formatCommits,
     formatCommitShaLink,
@@ -663,6 +664,7 @@ module.exports = {
     formatTimelineTable,
     generateAiSummary,
     hasMarkerPair,
+    parseCommitFileSections,
     parseExistingTimelineRows,
     replaceMarkedSection,
 };
