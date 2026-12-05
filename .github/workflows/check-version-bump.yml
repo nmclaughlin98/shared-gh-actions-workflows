@@ -23,16 +23,34 @@ jobs:
         with:
           fetch-depth: 0
 
-      - name: Compare package.json version against latest Git tag
+      - name: Verify package.json and package-lock.json versions
         env:
           PKG_PATH: ${{ inputs.package-path }}
           TAG_PREFIX: ${{ inputs.tag-prefix }}
         run: |
-          PKG_VERSION=$(jq -r .version "$PKG_PATH")
-          LATEST_TAG=$(git tag --list "${TAG_PREFIX}*" --sort=-v:refname | head -n 1 | sed "s/^${TAG_PREFIX}//")
+          PKG_DIR=$(dirname "$PKG_PATH")
+          LOCK_PATH="${PKG_DIR}/package-lock.json"
 
-          echo "Current $PKG_PATH version: $PKG_VERSION"
-          echo "Latest Git tag version:   ${LATEST_TAG:-none}"
+          if [ ! -f "$LOCK_PATH" ]; then
+            echo "❌ Missing ${LOCK_PATH}. Run 'npm install' to generate it and commit the result."
+            exit 1
+          fi
+
+          PKG_VERSION=$(jq -r .version "$PKG_PATH")
+          LOCK_ROOT_VERSION=$(jq -r '.version // empty' "$LOCK_PATH")
+          LOCK_PKG_VERSION=$(jq -r '.packages[""].version // empty' "$LOCK_PATH")
+
+          echo "Current $PKG_PATH version:          $PKG_VERSION"
+          echo "Lockfile root version:               ${LOCK_ROOT_VERSION:-none}"
+          echo "Lockfile packages[\"\"] version:     ${LOCK_PKG_VERSION:-none}"
+
+          if [ "$PKG_VERSION" != "$LOCK_ROOT_VERSION" ] || [ -n "$LOCK_PKG_VERSION" -a "$PKG_VERSION" != "$LOCK_PKG_VERSION" ]; then
+            echo "❌ Version mismatch between ${PKG_PATH} (${PKG_VERSION}) and ${LOCK_PATH} (root: ${LOCK_ROOT_VERSION:-missing}, packages[\"\"]: ${LOCK_PKG_VERSION:-missing}). Run 'npm install' to sync the lockfile before merging."
+            exit 1
+          fi
+
+          LATEST_TAG=$(git tag --list "${TAG_PREFIX}*" --sort=-v:refname | head -n 1 | sed "s/^${TAG_PREFIX}//")
+          echo "Latest Git tag version:              ${LATEST_TAG:-none}"
 
           if [ -z "$LATEST_TAG" ]; then
             echo "No existing tags found. Passing check."
