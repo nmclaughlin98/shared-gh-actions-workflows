@@ -1,10 +1,6 @@
-name: Per-Action Version Check & Release
+name: Publish Action Releases
 
 on:
-  pull_request:
-    branches: [main]
-    paths:
-      - 'actions/**'
   push:
     branches: [main]
     paths:
@@ -25,7 +21,7 @@ jobs:
       - uses: dorny/paths-filter@v3
         id: filter
         with:
-          base: ${{ github.event_name == 'push' && github.ref || '' }}
+          base: ${{ github.ref }}
           filters: |
             check-version-bump:
               - 'actions/check-version-bump/**'
@@ -34,24 +30,9 @@ jobs:
             update-pr-description:
               - 'actions/update-pr-description/**'
 
-  check-version:
-    needs: detect-changed-actions
-    if: github.event_name == 'pull_request' && needs.detect-changed-actions.outputs.actions != '[]'
-    runs-on: ubuntu-latest
-    strategy:
-      matrix:
-        action: ${{ fromJson(needs.detect-changed-actions.outputs.actions) }}
-    steps:
-      - uses: actions/checkout@v7
-
-      - uses: ./actions/check-version-bump
-        with:
-          package-path: actions/${{ matrix.action }}/package.json
-          tag-prefix: ${{ matrix.action }}/v
-
   publish-and-tag:
     needs: detect-changed-actions
-    if: github.event_name == 'push' && needs.detect-changed-actions.outputs.actions != '[]'
+    if: needs.detect-changed-actions.outputs.actions != '[]'
     runs-on: ubuntu-latest
     strategy:
       matrix:
