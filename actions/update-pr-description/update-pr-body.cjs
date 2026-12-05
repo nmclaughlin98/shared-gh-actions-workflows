@@ -16,6 +16,13 @@ function escapeHtml(value) {
     return String(value).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 }
 
+function formatCommitShaLink(commit, repositoryUrl = '') {
+    const shortSha = commit.sha.slice(0, 7);
+    const url = commit.html_url || (repositoryUrl ? `${repositoryUrl.replace(/\/+$/, '')}/commit/${commit.sha}` : '');
+
+    return url ? `[\`${shortSha}\`](${url})` : `\`${shortSha}\``;
+}
+
 function formatShortTimestamp(value) {
     const date = new Date(value);
 
@@ -140,15 +147,16 @@ function formatTimelineTable(pullRequest, existingBody = '', eventContext = {}) 
     return tableLines.join('\n');
 }
 
-function formatCommits(commits) {
+function formatCommits(commits, repositoryUrl = '') {
     if (!commits.length) return '- No commits yet.';
 
     return commits
         .map((commit) => {
             const subject = commit.commit.message.split(/\r?\n/, 1)[0].trim() || '(empty commit message)';
             const safeSubject = escapeHtml(subject.replace(/`/g, "'"));
+            const shaLink = formatCommitShaLink(commit, repositoryUrl);
 
-            return `- \`${commit.sha.slice(0, 7)}\` ${safeSubject}`;
+            return `- ${shaLink} ${safeSubject}`;
         })
         .join('\n');
 }
@@ -183,7 +191,7 @@ function formatCommitDetailsList(rawDetails) {
     return formattedLines.join('\n');
 }
 
-function formatCommitDetailsSummary(commits) {
+function formatCommitDetailsSummary(commits, repositoryUrl = '') {
     const entries = commits
         .map((commit) => {
             const lines = commit.commit.message.split(/\r?\n/);
@@ -192,7 +200,7 @@ function formatCommitDetailsSummary(commits) {
             const details = formatCommitDetailsList(rawDetails);
 
             return {
-                shortSha: commit.sha.slice(0, 7),
+                shaLink: formatCommitShaLink(commit, repositoryUrl),
                 subject,
                 details,
             };
@@ -205,7 +213,7 @@ function formatCommitDetailsSummary(commits) {
         .map((entry) => {
             const safeSubject = escapeHtml(entry.subject.replace(/`/g, "'"));
 
-            return `### ${safeSubject} (\`${entry.shortSha}\`)\n\n${entry.details}`;
+            return `### ${safeSubject} (${entry.shaLink})\n\n${entry.details}`;
         })
         .join('\n\n');
 }
@@ -433,6 +441,7 @@ function extractTopPreamble(body) {
 async function buildPullRequestBody(body, commits, pullRequest, jobs, summaryContent, eventContext = {}) {
     const { remainingBody } = extractTopPreamble(body);
     let result = remainingBody;
+    const repositoryUrl = pullRequest.base?.repo?.html_url || eventContext.repositoryUrl || '';
 
     if (hasMarkerPair(result, overviewMarker)) {
         const timelineContent = formatTimelineTable(pullRequest, result, eventContext);
@@ -442,13 +451,13 @@ async function buildPullRequestBody(body, commits, pullRequest, jobs, summaryCon
     }
 
     if (hasMarkerPair(result, commitsMarker)) {
-        const withCommits = replaceMarkedSection(result, commitsMarker, formatCommits(commits));
+        const withCommits = replaceMarkedSection(result, commitsMarker, formatCommits(commits, repositoryUrl));
         if (withCommits == null) return null;
         result = withCommits;
     }
 
     if (hasMarkerPair(result, summaryMarker)) {
-        const commitDetails = formatCommitDetailsSummary(commits);
+        const commitDetails = formatCommitDetailsSummary(commits, repositoryUrl);
         const finalSummary = commitDetails || summaryContent;
         const withSummary = replaceMarkedSection(result, summaryMarker, finalSummary);
         if (withSummary == null) return null;
@@ -535,6 +544,7 @@ async function main() {
 
     const apiUrl = (process.env.GITHUB_API_URL || 'https://api.github.com').replace(/\/+$/, '');
     const repositoryPath = `${repository.owner.login}/${repository.name}`;
+    const repositoryUrl = repository.html_url || `https://github.com/${repositoryPath}`;
 
     if (event.workflow_run) {
         const run = event.workflow_run;
@@ -576,7 +586,7 @@ async function main() {
         ? await fetchPaginated(`${apiUrl}/repos/${repositoryPath}/pulls/${pullRequest.number}/commits`, token)
         : [];
 
-    const commitDetailsSummary = needsSummary ? formatCommitDetailsSummary(commits) : '';
+    const commitDetailsSummary = needsSummary ? formatCommitDetailsSummary(commits, repositoryUrl) : '';
     const shouldGenerateFallbackSummary = needsSummary && !commitDetailsSummary;
 
     const files = shouldGenerateFallbackSummary
@@ -593,7 +603,7 @@ async function main() {
         pullRequest,
         jobs,
         summaryContent,
-        { action: event.action, sender: event.sender },
+        { action: event.action, sender: event.sender, repositoryUrl },
     );
 
     if (updatedBody == null) {
@@ -633,6 +643,7 @@ module.exports = {
     formatCommitDetailsList,
     formatCommitDetailsSummary,
     formatCommits,
+    formatCommitShaLink,
     formatDeterministicSummary,
     formatRelativeTimeTag,
     formatShortTimestamp,
