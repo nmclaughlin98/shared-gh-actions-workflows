@@ -40,11 +40,30 @@ runs:
         PKG_PATH: ${{ inputs.package-path }}
       run: echo "version=$(jq -r .version "$PKG_PATH")" >> "$GITHUB_OUTPUT"
 
+    - name: Generate release notes
+      id: notes
+      shell: bash
+      env:
+        GH_TOKEN: ${{ github.token }}
+        TAG_NAME: ${{ inputs.tag-prefix }}${{ steps.pkg.outputs.version }}
+      run: |
+        GENERATED=$(gh api "repos/${{ github.repository }}/releases/generate-notes" \
+          -f tag_name="$TAG_NAME" \
+          --jq .body)
+        {
+          echo 'body<<EOF'
+          echo "$GENERATED"
+          echo 'EOF'
+        } >> "$GITHUB_OUTPUT"
+
     - name: Publish Release
       uses: softprops/action-gh-release@v3
       with:
         tag_name: ${{ inputs.tag-prefix }}${{ steps.pkg.outputs.version }}
         name: "${{ inputs.tag-prefix }}${{ steps.pkg.outputs.version }}"
-        body: ${{ inputs.release-body }}
+        body: |
+          ${{ steps.notes.outputs.body }}
+
+          ${{ inputs.release-body }}
         draft: ${{ inputs.draft }}
-        generate_release_notes: true
+        generate_release_notes: false
