@@ -3,7 +3,7 @@ const path = require('node:path');
 const { resolvePullRequestTitle } = require('./generate-pr-title.cjs');
 
 const commitsMarker = 'pr-commits';
-const dateMarker = 'pr-date';
+const overviewMarker = 'pr-overview';
 const summaryMarker = 'pr-summary';
 const testingMarker = 'pr-testing';
 const pageSize = 100;
@@ -103,7 +103,7 @@ function buildTimelineRow(statusLabel, author, isoTimestamp) {
 }
 
 function formatTimelineTable(pullRequest, existingBody = '', eventContext = {}) {
-    const existingSection = extractExistingSection(existingBody, dateMarker);
+    const existingSection = extractExistingSection(existingBody, overviewMarker);
     const rows = parseExistingTimelineRows(existingSection);
     const defaultAuthor = pullRequest.user?.login ? `@${pullRequest.user.login}` : 'Unknown';
     const actor = eventContext.sender?.login ? `@${eventContext.sender.login}` : defaultAuthor;
@@ -443,9 +443,9 @@ async function buildPullRequestBody(body, commits, pullRequest, jobs, summaryCon
     let result = remainingBody;
     const repositoryUrl = pullRequest.base?.repo?.html_url || eventContext.repositoryUrl || '';
 
-    if (hasMarkerPair(result, dateMarker)) {
+    if (hasMarkerPair(result, overviewMarker)) {
         const timelineContent = formatTimelineTable(pullRequest, result, eventContext);
-        const withDate = replaceMarkedSection(result, dateMarker, timelineContent);
+        const withDate = replaceMarkedSection(result, overviewMarker, timelineContent);
         if (withDate == null) return null;
         result = withDate;
     }
