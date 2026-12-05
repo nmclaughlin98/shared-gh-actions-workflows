@@ -64,13 +64,14 @@ jobs:
         env:
           DETECT_RESULT: ${{ needs.detect-changed-actions.result }}
           CHECK_RESULT: ${{ needs.check-version.result }}
+          CHANGED_ACTIONS: ${{ needs.detect-changed-actions.outputs.actions }}
         run: |
           if [[ "$DETECT_RESULT" != "success" ]]; then
-            echo "Failed to detect changed actions."
+            echo "::error::Failed to detect changed actions."
             exit 1
           fi
           if [[ "$CHECK_RESULT" != "success" && "$CHECK_RESULT" != "skipped" ]]; then
-            echo "One or more modified actions failed the version bump check."
+            echo "::error::Version bump required for modified action(s): $CHANGED_ACTIONS. Update package.json and package-lock.json before merging."
             exit 1
           fi
           echo "All action version bump checks passed (or no actions were modified)."
