@@ -1,0 +1,8 @@
+{
+    "name": "shared-gh-actions-workflows",
+    "private": true,
+    "scripts": {
+        "sync-locks": "node -e \"for (const d of require('fs').readdirSync('actions', { withFileTypes: true })) if (d.isDirectory() && require('fs').existsSync('actions/' + d.name + '/package.json')) require('child_process').execSync('npm install --package-lock-only', { cwd: 'actions/' + d.name, stdio: 'inherit' })\"",
+        "bump:patch": "npm version patch --workspaces --no-git-tag-version && npm run sync-locks"
+    }
+}

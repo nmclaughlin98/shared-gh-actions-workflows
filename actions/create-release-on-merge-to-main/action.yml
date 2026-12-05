@@ -18,14 +18,18 @@ inputs:
     description: 'Create as a draft release'
     required: false
     default: 'false'
+  github-token:
+    description: 'GitHub token with contents: write permission'
+    required: false
+    default: ${{ github.token }}
 
 outputs:
   version:
     description: 'The version read from package.json'
-    value: ${{ steps.pkg.outputs.version }}
+    value: ${{ steps.release.outputs.version }}
   tag-name:
     description: 'The full Git tag created for the release'
-    value: ${{ inputs.tag-prefix }}${{ steps.pkg.outputs.version }}
+    value: ${{ steps.release.outputs.tag-name }}
 
 runs:
   using: 'composite'
@@ -33,37 +37,13 @@ runs:
     - name: Checkout code
       uses: actions/checkout@v7
 
-    - name: Get version from package.json
-      id: pkg
-      shell: bash
-      env:
-        PKG_PATH: ${{ inputs.package-path }}
-      run: echo "version=$(jq -r .version "$PKG_PATH")" >> "$GITHUB_OUTPUT"
-
-    - name: Generate release notes
-      id: notes
-      shell: bash
-      env:
-        GH_TOKEN: ${{ github.token }}
-        TAG_NAME: ${{ inputs.tag-prefix }}${{ steps.pkg.outputs.version }}
-      run: |
-        GENERATED=$(gh api "repos/${{ github.repository }}/releases/generate-notes" \
-          -f tag_name="$TAG_NAME" \
-          --jq .body)
-        {
-          echo 'body<<EOF'
-          echo "$GENERATED"
-          echo 'EOF'
-        } >> "$GITHUB_OUTPUT"
-
     - name: Publish Release
-      uses: softprops/action-gh-release@v3
-      with:
-        tag_name: ${{ inputs.tag-prefix }}${{ steps.pkg.outputs.version }}
-        name: "${{ inputs.tag-prefix }}${{ steps.pkg.outputs.version }}"
-        body: |
-          ${{ steps.notes.outputs.body }}
-
-          ${{ inputs.release-body }}
-        draft: ${{ inputs.draft }}
-        generate_release_notes: false
+      id: release
+      shell: bash
+      env:
+        GH_TOKEN: ${{ inputs.github-token }}
+        PKG_PATH: ${{ inputs.package-path }}
+        TAG_PREFIX: ${{ inputs.tag-prefix }}
+        RELEASE_BODY: ${{ inputs.release-body }}
+        IS_DRAFT: ${{ inputs.draft }}
+      run: node "${{ github.action_path }}/create-release.cjs"
