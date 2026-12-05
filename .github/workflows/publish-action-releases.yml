@@ -13,22 +13,36 @@ jobs:
   detect-changed-actions:
     runs-on: ubuntu-latest
     outputs:
-      actions: ${{ steps.filter.outputs.changes }}
+      actions: ${{ steps.detect.outputs.actions }}
     steps:
       - uses: actions/checkout@v7
         with:
-          fetch-depth: 2
-      - uses: dorny/paths-filter@v4
-        id: filter
-        with:
-          base: ${{ github.ref }}
-          filters: |
-            check-version-bump:
-              - 'actions/check-version-bump/**'
-            create-release-on-merge-to-main:
-              - 'actions/create-release-on-merge-to-main/**'
-            update-pr-description:
-              - 'actions/update-pr-description/**'
+          fetch-depth: 0
+
+      - name: Detect changed action directories
+        id: detect
+        shell: bash
+        env:
+          BEFORE_SHA: ${{ github.event.before }}
+          CURRENT_SHA: ${{ github.sha }}
+        run: |
+          if [[ -z "$BEFORE_SHA" || "$BEFORE_SHA" == "0000000000000000000000000000000000000000" ]]; then
+            BEFORE_SHA=$(git rev-parse "${CURRENT_SHA}~1")
+          fi
+
+          CHANGED_ACTIONS=$(
+            git diff --name-only "$BEFORE_SHA" "$CURRENT_SHA" -- 'actions/**' \
+              | cut -d'/' -f2 \
+              | sort -u \
+              | while IFS= read -r dir; do
+                  if [[ -n "$dir" && -d "actions/$dir" ]]; then
+                    echo "$dir"
+                  fi
+                done \
+              | jq -R -s -c 'split("\n")[:-1]'
+          )
+          echo "Detected changed actions: $CHANGED_ACTIONS"
+          echo "actions=$CHANGED_ACTIONS" >> "$GITHUB_OUTPUT"
 
   publish-and-tag:
     needs: detect-changed-actions
