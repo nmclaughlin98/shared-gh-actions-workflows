@@ -429,7 +429,7 @@ function replaceMarkedSection(body, markerName, content) {
 }
 
 function extractTopPreamble(body) {
-    const templateStartIndex = body.search(/^##\s+(Timeline|Date)\b/m);
+    const templateStartIndex = body.search(/^##\s+(Overview|Timeline|Date)\b/m);
 
     if (templateStartIndex <= 0) {
         return { preamble: '', remainingBody: body };
@@ -530,6 +530,28 @@ async function fetchPaginated(baseUrl, token) {
     return items;
 }
 
+async function writeRunPreview(title, body) {
+    const previewLines = [
+        '### Generated PR Preview',
+        '',
+        `**Title:** \`${title}\``,
+        '',
+        '````markdown',
+        body,
+        '````',
+    ];
+    const previewOutput = `${previewLines.join('\n')}\n`;
+
+    console.log('\n--- Generated PR Markdown Preview ---\n');
+    console.log(previewOutput);
+    console.log('-------------------------------------\n');
+
+    const stepSummaryPath = process.env.GITHUB_STEP_SUMMARY;
+    if (stepSummaryPath) {
+        await fs.appendFile(stepSummaryPath, previewOutput, 'utf8');
+    }
+}
+
 async function main() {
     const eventPath = process.env.GITHUB_EVENT_PATH;
     const token = process.env.GITHUB_TOKEN;
@@ -617,6 +639,8 @@ async function main() {
 
         return;
     }
+
+    await writeRunPreview(inferredTitle || pullRequest.title || '(untitled)', updatedBody);
 
     const titleChanged = Boolean(inferredTitle && inferredTitle !== pullRequest.title);
     const bodyChanged = updatedBody !== body;
