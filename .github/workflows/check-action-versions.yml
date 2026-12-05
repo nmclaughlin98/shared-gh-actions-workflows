@@ -3,8 +3,6 @@ name: Check Action Versions
 on:
   pull_request:
     branches: [main]
-    paths:
-      - 'actions/**'
 
 permissions:
   contents: read
@@ -41,3 +39,25 @@ jobs:
         with:
           package-path: actions/${{ matrix.action }}/package.json
           tag-prefix: ${{ matrix.action }}/v
+
+  require-version-bump-on-actions-updates:
+    name: require-version-bump-on-actions-updates
+    needs: [detect-changed-actions, check-version]
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - name: Verify action version checks
+        shell: bash
+        env:
+          DETECT_RESULT: ${{ needs.detect-changed-actions.result }}
+          CHECK_RESULT: ${{ needs.check-version.result }}
+        run: |
+          if [[ "$DETECT_RESULT" != "success" ]]; then
+            echo "Failed to detect changed actions."
+            exit 1
+          fi
+          if [[ "$CHECK_RESULT" != "success" && "$CHECK_RESULT" != "skipped" ]]; then
+            echo "One or more modified actions failed the version bump check."
+            exit 1
+          fi
+          echo "All action version bump checks passed (or no actions were modified)."

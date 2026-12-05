@@ -29,6 +29,28 @@ function formatCommits(commits) {
         .join('\n');
 }
 
+function formatCommitDetailsSummary(commits) {
+    const entries = commits
+        .map((commit) => {
+            const lines = commit.commit.message.split(/\r?\n/);
+            const subject = (lines[0] || '').trim();
+            const details = lines.slice(1).join('\n').trim();
+
+            return { subject, details };
+        })
+        .filter((entry) => entry.details.length > 0);
+
+    if (!entries.length) return '';
+
+    if (entries.length === 1) {
+        return entries[0].details;
+    }
+
+    return entries
+        .map((entry) => `### ${escapeHtml(entry.subject)}\n\n${entry.details}`)
+        .join('\n\n');
+}
+
 function categorizeFile(filename) {
     const lower = filename.toLowerCase();
 
@@ -236,8 +258,22 @@ function replaceMarkedSection(body, markerName, content) {
     return `${body.slice(0, startIndex + startMarker.length)}\n${content}\n${body.slice(endIndex)}`;
 }
 
+function extractTopPreamble(body) {
+    const firstHeadingIndex = body.search(/^##\s+/m);
+
+    if (firstHeadingIndex <= 0) {
+        return { preamble: '', remainingBody: body };
+    }
+
+    const preamble = body.slice(0, firstHeadingIndex).trim();
+    const remainingBody = body.slice(firstHeadingIndex);
+
+    return { preamble, remainingBody };
+}
+
 async function buildPullRequestBody(body, commits, createdAt, jobs, summaryContent) {
-    let result = body;
+    const { remainingBody } = extractTopPreamble(body);
+    let result = remainingBody;
 
     if (hasMarkerPair(result, dateMarker)) {
         const date = new Date(createdAt);
@@ -256,7 +292,9 @@ async function buildPullRequestBody(body, commits, createdAt, jobs, summaryConte
     }
 
     if (hasMarkerPair(result, summaryMarker)) {
-        const withSummary = replaceMarkedSection(result, summaryMarker, summaryContent);
+        const commitDetails = formatCommitDetailsSummary(commits);
+        const finalSummary = commitDetails || summaryContent;
+        const withSummary = replaceMarkedSection(result, summaryMarker, finalSummary);
         if (withSummary == null) return null;
         result = withSummary;
     }
@@ -378,16 +416,18 @@ async function main() {
     const needsCommits = hasMarkerPair(body, commitsMarker) || hasMarkerPair(body, summaryMarker);
     const needsSummary = hasMarkerPair(body, summaryMarker);
 
-    const [commits, files] = await Promise.all([
-        needsCommits
-            ? fetchPaginated(`${apiUrl}/repos/${repositoryPath}/pulls/${pullRequest.number}/commits`, token)
-            : Promise.resolve([]),
-        needsSummary
-            ? fetchPaginated(`${apiUrl}/repos/${repositoryPath}/pulls/${pullRequest.number}/files`, token)
-            : Promise.resolve([]),
-    ]);
+    const commits = needsCommits
+        ? await fetchPaginated(`${apiUrl}/repos/${repositoryPath}/pulls/${pullRequest.number}/commits`, token)
+        : [];
 
-    const summaryContent = needsSummary
+    const commitDetailsSummary = needsSummary ? formatCommitDetailsSummary(commits) : '';
+    const shouldGenerateFallbackSummary = needsSummary && !commitDetailsSummary;
+
+    const files = shouldGenerateFallbackSummary
+        ? await fetchPaginated(`${apiUrl}/repos/${repositoryPath}/pulls/${pullRequest.number}/files`, token)
+        : [];
+
+    const summaryContent = shouldGenerateFallbackSummary
         ? await formatSummary(token, pullRequest, commits, files)
         : '';
 
@@ -430,6 +470,8 @@ if (require.main === module) {
 module.exports = {
     buildPullRequestBody,
     categorizeFile,
+    extractTopPreamble,
+    formatCommitDetailsSummary,
     formatCommits,
     formatDeterministicSummary,
     formatSummary,
