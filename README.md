@@ -1,20 +1,20 @@
 # shared-gh-actions-workflows
 
-Reusable GitHub Actions workflows for common release and pull request tasks.
+Composite GitHub Actions for common package release and pull request tasks.
 
-## Available workflows
+## Available actions
 
-| Workflow | Purpose |
+| Action | Purpose |
 | --- | --- |
-| `check-version-bump.yml` | Checks that the `package.json` version is greater than the latest matching Git tag. |
-| `draft-release-on-merge.yml` | Publishes a GitHub release and creates a `v{version}` tag when a pull request is merged into `main`. |
-| `update-pr-description.yml` | Updates generated sections in a pull request description with its date, commits, summary, and (when run after a build) selected CI results. |
+| [`check-version-bump`](actions/check-version-bump/action.yml) | Checks that `package.json` and `package-lock.json` versions match and that the package version is greater than the latest matching Git tag. |
+| [`create-release-on-merge-to-main`](actions/create-release-on-merge-to-main/action.yml) | Creates a GitHub Release from the version in `package.json`, and outputs the version and tag name. |
+| [`update-pr-description`](actions/update-pr-description/action.yml) | Updates marked pull request body sections with the PR date, commits, summary, and build results. |
 
 ## Usage
 
-Call reusable workflows from workflows in your repository. Replace `main` with a stable tag or commit SHA when you need to pin the shared workflow version.
+Reference an action by its directory path. Replace `main` with a version tag or commit SHA to pin the action in your repository.
 
-### Check the package version
+### Check a package version
 
 ```yaml
 name: Check version
@@ -24,17 +24,53 @@ on:
 
 jobs:
   check-version:
-    uses: nmclaughlin98/shared-gh-actions-workflows/.github/workflows/check-version-bump.yml@main
-    with:
-      package-path: path/to/package.json
-      tag-prefix: v
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: nmclaughlin98/shared-gh-actions-workflows/actions/check-version-bump@main
+        with:
+          package-path: path/to/package.json
+          tag-prefix: v
 ```
 
-Both inputs are optional. `package-path` defaults to `package.json`, and `tag-prefix` defaults to `v`. The workflow passes if no matching tags exist; otherwise, the package version must be greater than the latest matching tag.
+Both inputs are optional. `package-path` defaults to `package.json`; the corresponding `package-lock.json` must exist in the same directory. `tag-prefix` defaults to `v`. The action checks that the package and lockfile versions match, then compares the package version with the latest matching three-part numeric tag (for example, `v1.2.3`). If no matching tags exist, the tag check passes.
 
-### Create a release on merge
+### Create a release
 
-`draft-release-on-merge.yml` runs when a pull request targeting `main` is closed, and proceeds only when it was merged. It reads the root `package.json` version, creates a tag and release named `v{version}` (for example, `v1.0.0`) at the merge commit, generates release notes, and publishes the release immediately. The workflow requires `contents: write`.
+```yaml
+name: Release
+
+on:
+  push:
+    branches: [main]
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - id: release
+        uses: nmclaughlin98/shared-gh-actions-workflows/actions/create-release-on-merge-to-main@main
+        with:
+          package-path: path/to/package.json
+          tag-prefix: v
+          draft: 'false'
+      - run: echo "Published ${{ steps.release.outputs.tag-name }}"
+```
+
+Inputs:
+
+| Input | Default | Description |
+| --- | --- | --- |
+| `package-path` | `package.json` | Path to the package manifest, relative to the repository root. |
+| `tag-prefix` | `v` | Prefix used for the release tag and name. |
+| `release-body` | Empty | Optional release body text. |
+| `draft` | `false` | Whether to create the release as a draft. |
+
+The action publishes the release immediately by default and generates release notes. It requires the caller's `GITHUB_TOKEN` to have `contents: write`. Outputs are `version` (from `package.json`) and `tag-name` (the prefix followed by that version).
 
 ### Update pull request details
 
@@ -43,20 +79,25 @@ name: Update pull request details
 
 on:
   pull_request:
+    types: [opened, synchronize, reopened]
   workflow_run:
     workflows: ["Build"]
     types: [completed]
 
+permissions:
+  actions: read
+  contents: read
+  models: read
+  pull-requests: write
+
 jobs:
   update-description:
-    uses: nmclaughlin98/shared-gh-actions-workflows/.github/workflows/update-pr-description.yml@main
-    permissions:
-      actions: read
-      contents: read
-      pull-requests: write
+    runs-on: ubuntu-latest
+    steps:
+      - uses: nmclaughlin98/shared-gh-actions-workflows/actions/update-pr-description@main
 ```
 
-The pull request body must contain the following unique markers, with the Date heading before the date marker:
+The pull request body can include any of these unique marker pairs; the action updates a section only when its markers are present:
 
 ```markdown
 ## Date
@@ -76,8 +117,8 @@ The pull request body must contain the following unique markers, with the Date h
 <!-- pr-testing:end -->
 ```
 
-The workflow fills the date, commit list, and summary from the pull request. On `workflow_run`, it also updates testing results for recognized build steps. Its optional `script-path` input defaults to `.github/scripts/update-pr-body.cjs`.
+The action uses `GITHUB_TOKEN` by default. To provide a different token, set the `github-token` input; it needs `pull-requests: write` and `models: read`. The action uses GitHub Models to generate the summary when available and falls back to a deterministic summary if that request fails. On `workflow_run`, it also updates testing results for recognized build steps; otherwise the testing section indicates that results will be updated when the build completes.
 
 ## Contributing
 
-Open a pull request with workflow changes. Update this README when adding or changing a reusable workflow, including its inputs, required permissions, and an example caller.
+Open a pull request with action changes. Update this README when adding or changing an action, including its inputs, required permissions, and an example caller.
