@@ -115,9 +115,7 @@ function formatTimelineTable(pullRequest, existingBody = '', eventContext = {}) 
         rows.push(buildTimelineRow(initialStatus, defaultAuthor, pullRequest.created_at));
     }
 
-    const firstStatus = rows[0].status;
     const lastStatus = rows[rows.length - 1].status;
-    const startedAsDraft = firstStatus.includes('Draft Opened');
 
     if (pullRequest.merged_at) {
         if (!lastStatus.includes('Merged')) {
@@ -129,11 +127,10 @@ function formatTimelineTable(pullRequest, existingBody = '', eventContext = {}) 
         }
     } else if (pullRequest.draft) {
         if (!lastStatus.includes('Draft')) {
-            const draftLabel = startedAsDraft ? '🟡 **Draft Opened**' : '🟡 **Marked as Draft**';
-            rows.push(buildTimelineRow(draftLabel, actor, nowIso));
+            rows.push(buildTimelineRow('🟡 **Marked as Draft**', actor, nowIso));
         }
     } else if (action === 'ready_for_review' || lastStatus.includes('Draft')) {
-        const readyLabel = startedAsDraft ? '🟢 **Ready for Review**' : '🟢 **Opened**';
+        const readyLabel = '🟢 **Ready for Review**';
         if (lastStatus !== readyLabel) {
             rows.push(buildTimelineRow(readyLabel, actor, nowIso));
         }
@@ -429,7 +426,7 @@ function replaceMarkedSection(body, markerName, content) {
 }
 
 function extractTopPreamble(body) {
-    const templateStartIndex = body.search(/^##\s+(Timeline|Date)\b/m);
+    const templateStartIndex = body.search(/^##\s+(Overview|Timeline|Date)\b/m);
 
     if (templateStartIndex <= 0) {
         return { preamble: '', remainingBody: body };
@@ -530,6 +527,28 @@ async function fetchPaginated(baseUrl, token) {
     return items;
 }
 
+async function writeRunPreview(title, body) {
+    const previewLines = [
+        '### Generated PR Preview',
+        '',
+        `**Title:** \`${title}\``,
+        '',
+        '````markdown',
+        body,
+        '````',
+    ];
+    const previewOutput = `${previewLines.join('\n')}\n`;
+
+    console.log('\n--- Generated PR Markdown Preview ---\n');
+    console.log(previewOutput);
+    console.log('-------------------------------------\n');
+
+    const stepSummaryPath = process.env.GITHUB_STEP_SUMMARY;
+    if (stepSummaryPath) {
+        await fs.appendFile(stepSummaryPath, previewOutput, 'utf8');
+    }
+}
+
 async function main() {
     const eventPath = process.env.GITHUB_EVENT_PATH;
     const token = process.env.GITHUB_TOKEN;
@@ -617,6 +636,8 @@ async function main() {
 
         return;
     }
+
+    await writeRunPreview(inferredTitle || pullRequest.title || '(untitled)', updatedBody);
 
     const titleChanged = Boolean(inferredTitle && inferredTitle !== pullRequest.title);
     const bodyChanged = updatedBody !== body;

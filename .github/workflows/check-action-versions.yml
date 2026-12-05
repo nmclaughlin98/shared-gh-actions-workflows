@@ -11,19 +11,32 @@ jobs:
   detect-changed-actions:
     runs-on: ubuntu-latest
     outputs:
-      actions: ${{ steps.filter.outputs.changes }}
+      actions: ${{ steps.detect.outputs.actions }}
     steps:
       - uses: actions/checkout@v7
-      - uses: dorny/paths-filter@v4
-        id: filter
         with:
-          filters: |
-            check-version-bump:
-              - 'actions/check-version-bump/**'
-            create-release-on-merge-to-main:
-              - 'actions/create-release-on-merge-to-main/**'
-            update-pr-description:
-              - 'actions/update-pr-description/**'
+          fetch-depth: 0
+
+      - name: Detect changed action directories
+        id: detect
+        shell: bash
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          CHANGED_ACTIONS=$(
+            git diff --name-only "$BASE_SHA" "$HEAD_SHA" -- 'actions/**' \
+              | cut -d'/' -f2 \
+              | sort -u \
+              | while IFS= read -r dir; do
+                  if [[ -n "$dir" && -d "actions/$dir" ]]; then
+                    echo "$dir"
+                  fi
+                done \
+              | jq -R -s -c 'split("\n")[:-1]'
+          )
+          echo "Detected changed actions: $CHANGED_ACTIONS"
+          echo "actions=$CHANGED_ACTIONS" >> "$GITHUB_OUTPUT"
 
   check-version:
     needs: detect-changed-actions
