@@ -1,0 +1,43 @@
+name: Check Action Versions
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'actions/**'
+
+permissions:
+  contents: read
+
+jobs:
+  detect-changed-actions:
+    runs-on: ubuntu-latest
+    outputs:
+      actions: ${{ steps.filter.outputs.changes }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dorny/paths-filter@v3
+        id: filter
+        with:
+          filters: |
+            check-version-bump:
+              - 'actions/check-version-bump/**'
+            create-release-on-merge-to-main:
+              - 'actions/create-release-on-merge-to-main/**'
+            update-pr-description:
+              - 'actions/update-pr-description/**'
+
+  check-version:
+    needs: detect-changed-actions
+    if: needs.detect-changed-actions.outputs.actions != '[]'
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        action: ${{ fromJson(needs.detect-changed-actions.outputs.actions) }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: ./actions/check-version-bump
+        with:
+          package-path: actions/${{ matrix.action }}/package.json
+          tag-prefix: ${{ matrix.action }}/v
