@@ -211,6 +211,13 @@ function formatTesting(jobs) {
     }).join('\n');
 }
 
+function hasMarkerPair(body, markerName) {
+    return (
+        body.includes(`<!-- ${markerName}:start -->`) ||
+        body.includes(`<!-- ${markerName}:end -->`)
+    );
+}
+
 function replaceMarkedSection(body, markerName, content) {
     const startMarker = `<!-- ${markerName}:start -->`;
     const endMarker = `<!-- ${markerName}:end -->`;
@@ -230,39 +237,31 @@ function replaceMarkedSection(body, markerName, content) {
 }
 
 async function buildPullRequestBody(body, commits, createdAt, jobs, summaryContent) {
-    const date = new Date(createdAt);
+    let result = body;
 
-    if (Number.isNaN(date.getTime())) throw new Error('Pull request creation date is invalid.');
+    if (hasMarkerPair(result, dateMarker)) {
+        const date = new Date(createdAt);
 
-    const dateStartMarker = `<!-- ${dateMarker}:start -->`;
-    const dateStartIndex = body.indexOf(dateStartMarker);
-    const dateHeading = [...body.slice(0, dateStartIndex).matchAll(/(?:^|\r?\n)## Date\r?\n/g)].at(-1);
+        if (Number.isNaN(date.getTime())) throw new Error('Pull request creation date is invalid.');
 
-    if (
-        dateStartIndex < 0 ||
-        !dateHeading ||
-        body.indexOf(dateStartMarker, dateStartIndex + dateStartMarker.length) >= 0
-    ) {
-        return null;
+        const withDate = replaceMarkedSection(result, dateMarker, date.toLocaleDateString('en-GB'));
+        if (withDate == null) return null;
+        result = withDate;
     }
 
-    const dateHeadingStart = dateHeading.index + (dateHeading[0].startsWith('\n') ? 1 : 0);
-    const templateBody = body.slice(dateHeadingStart);
-    const withDate = replaceMarkedSection(templateBody, dateMarker, date.toLocaleDateString('en-GB'));
-    if (withDate == null) return null;
+    if (hasMarkerPair(result, commitsMarker)) {
+        const withCommits = replaceMarkedSection(result, commitsMarker, formatCommits(commits));
+        if (withCommits == null) return null;
+        result = withCommits;
+    }
 
-    const withCommits = replaceMarkedSection(withDate, commitsMarker, formatCommits(commits));
-    if (withCommits == null) return null;
-
-    let result = withCommits;
-
-    if (result.includes(`<!-- ${summaryMarker}:start -->`)) {
+    if (hasMarkerPair(result, summaryMarker)) {
         const withSummary = replaceMarkedSection(result, summaryMarker, summaryContent);
         if (withSummary == null) return null;
         result = withSummary;
     }
 
-    if (result.includes(`<!-- ${testingMarker}:start -->`)) {
+    if (hasMarkerPair(result, testingMarker)) {
         const withTesting = replaceMarkedSection(result, testingMarker, formatTesting(jobs));
         if (withTesting == null) return null;
         result = withTesting;
@@ -376,16 +375,19 @@ async function main() {
     }
 
     const body = pullRequest.body || '';
-    const hasSummaryMarker = body.includes(`<!-- ${summaryMarker}:start -->`);
+    const needsCommits = hasMarkerPair(body, commitsMarker) || hasMarkerPair(body, summaryMarker);
+    const needsSummary = hasMarkerPair(body, summaryMarker);
 
     const [commits, files] = await Promise.all([
-        fetchPaginated(`${apiUrl}/repos/${repositoryPath}/pulls/${pullRequest.number}/commits`, token),
-        hasSummaryMarker
+        needsCommits
+            ? fetchPaginated(`${apiUrl}/repos/${repositoryPath}/pulls/${pullRequest.number}/commits`, token)
+            : Promise.resolve([]),
+        needsSummary
             ? fetchPaginated(`${apiUrl}/repos/${repositoryPath}/pulls/${pullRequest.number}/files`, token)
             : Promise.resolve([]),
     ]);
 
-    const summaryContent = hasSummaryMarker
+    const summaryContent = needsSummary
         ? await formatSummary(token, pullRequest, commits, files)
         : '';
 
@@ -398,7 +400,7 @@ async function main() {
     );
 
     if (updatedBody == null) {
-        console.warn('PR body markers are missing or duplicated; generated sections were not updated.');
+        console.warn('PR body markers are malformed or duplicated; generated sections were not updated.');
 
         return;
     }
@@ -433,5 +435,6 @@ module.exports = {
     formatSummary,
     formatTesting,
     generateAiSummary,
+    hasMarkerPair,
     replaceMarkedSection,
 };

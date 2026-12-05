@@ -1,0 +1,50 @@
+name: 'Publish Release'
+description: 'Reads version from package.json and publishes a GitHub Release'
+
+inputs:
+  package-path:
+    description: 'Path to package.json relative to repo root'
+    required: false
+    default: 'package.json'
+  tag-prefix:
+    description: 'Git tag prefix'
+    required: false
+    default: 'v'
+  release-body:
+    description: 'Optional release body text (e.g. PR description)'
+    required: false
+    default: ''
+  draft:
+    description: 'Create as a draft release'
+    required: false
+    default: 'false'
+
+outputs:
+  version:
+    description: 'The version read from package.json'
+    value: ${{ steps.pkg.outputs.version }}
+  tag-name:
+    description: 'The full Git tag created for the release'
+    value: ${{ inputs.tag-prefix }}${{ steps.pkg.outputs.version }}
+
+runs:
+  using: 'composite'
+  steps:
+    - name: Checkout code
+      uses: actions/checkout@v7
+
+    - name: Get version from package.json
+      id: pkg
+      shell: bash
+      env:
+        PKG_PATH: ${{ inputs.package-path }}
+      run: echo "version=$(jq -r .version "$PKG_PATH")" >> "$GITHUB_OUTPUT"
+
+    - name: Publish Release
+      uses: softprops/action-gh-release@v3
+      with:
+        tag_name: ${{ inputs.tag-prefix }}${{ steps.pkg.outputs.version }}
+        name: "${{ inputs.tag-prefix }}${{ steps.pkg.outputs.version }}"
+        body: ${{ inputs.release-body }}
+        draft: ${{ inputs.draft }}
+        generate_release_notes: true

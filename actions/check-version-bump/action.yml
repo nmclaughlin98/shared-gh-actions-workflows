@@ -1,0 +1,27 @@
+name: 'Check Version Bump'
+description: 'Verifies package.json and package-lock.json versions are synced and bumped above the latest Git tag'
+
+inputs:
+  package-path:
+    description: 'Path to package.json relative to repo root'
+    required: false
+    default: 'package.json'
+  tag-prefix:
+    description: 'Git tag prefix (e.g., v)'
+    required: false
+    default: 'v'
+
+runs:
+  using: 'composite'
+  steps:
+    - name: Checkout code with full tag history
+      uses: actions/checkout@v7
+      with:
+        fetch-depth: 0
+
+    - name: Verify package.json and package-lock.json versions
+      shell: bash
+      env:
+        PKG_PATH: ${{ inputs.package-path }}
+        TAG_PREFIX: ${{ inputs.tag-prefix }}
+      run: node "${{ github.action_path }}/check-version-bump.cjs"
