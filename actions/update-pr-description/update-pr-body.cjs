@@ -2,7 +2,7 @@ const fs = require('node:fs/promises');
 const path = require('node:path');
 
 const commitsMarker = 'pr-commits';
-const dateMarker = 'pr-date';
+const overviewMarker = 'pr-overview';
 const summaryMarker = 'pr-summary';
 const testingMarker = 'pr-testing';
 const pageSize = 100;
@@ -95,7 +95,7 @@ function buildTimelineRow(statusLabel, author, isoTimestamp) {
 }
 
 function formatTimelineTable(pullRequest, existingBody = '', eventContext = {}) {
-    const existingSection = extractExistingSection(existingBody, dateMarker);
+    const existingSection = extractExistingSection(existingBody, overviewMarker);
     const rows = parseExistingTimelineRows(existingSection);
     const defaultAuthor = pullRequest.user?.login ? `@${pullRequest.user.login}` : 'Unknown';
     const actor = eventContext.sender?.login ? `@${eventContext.sender.login}` : defaultAuthor;
@@ -153,13 +153,43 @@ function formatCommits(commits) {
         .join('\n');
 }
 
+function formatCommitDetailsList(rawDetails) {
+    const lines = rawDetails.split(/\r?\n/);
+    const formattedLines = [];
+    let insideFileSection = false;
+
+    for (const line of lines) {
+        const trimmed = line.trim();
+
+        if (!trimmed) continue;
+
+        const headingMatch = trimmed.match(/^##\s+(.+)$/);
+        if (headingMatch) {
+            const safeHeading = headingMatch[1].trim().replace(/`/g, "'");
+            formattedLines.push(`- **\`${safeHeading}\`**`);
+            insideFileSection = true;
+            continue;
+        }
+
+        if (insideFileSection && /^[-*]\s+/.test(trimmed)) {
+            formattedLines.push(`  ${trimmed}`);
+            continue;
+        }
+
+        insideFileSection = false;
+        formattedLines.push(line);
+    }
+
+    return formattedLines.join('\n');
+}
+
 function formatCommitDetailsSummary(commits) {
     const entries = commits
         .map((commit) => {
             const lines = commit.commit.message.split(/\r?\n/);
             const subject = (lines[0] || '').trim() || '(empty commit message)';
             const rawDetails = lines.slice(1).join('\n').trim();
-            const details = rawDetails.replace(/^##\s+/gm, '#### ');
+            const details = formatCommitDetailsList(rawDetails);
 
             return {
                 shortSha: commit.sha.slice(0, 7),
@@ -175,7 +205,7 @@ function formatCommitDetailsSummary(commits) {
         .map((entry) => {
             const safeSubject = escapeHtml(entry.subject.replace(/`/g, "'"));
 
-            return `### \`${entry.shortSha}\` ${safeSubject}\n\n${entry.details}`;
+            return `### ${safeSubject} (\`${entry.shortSha}\`)\n\n${entry.details}`;
         })
         .join('\n\n');
 }
@@ -404,9 +434,9 @@ async function buildPullRequestBody(body, commits, pullRequest, jobs, summaryCon
     const { remainingBody } = extractTopPreamble(body);
     let result = remainingBody;
 
-    if (hasMarkerPair(result, dateMarker)) {
+    if (hasMarkerPair(result, overviewMarker)) {
         const timelineContent = formatTimelineTable(pullRequest, result, eventContext);
-        const withDate = replaceMarkedSection(result, dateMarker, timelineContent);
+        const withDate = replaceMarkedSection(result, overviewMarker, timelineContent);
         if (withDate == null) return null;
         result = withDate;
     }
@@ -600,6 +630,7 @@ module.exports = {
     categorizeFile,
     extractExistingSection,
     extractTopPreamble,
+    formatCommitDetailsList,
     formatCommitDetailsSummary,
     formatCommits,
     formatDeterministicSummary,
