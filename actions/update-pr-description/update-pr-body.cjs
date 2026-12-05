@@ -1,5 +1,6 @@
 const fs = require('node:fs/promises');
 const path = require('node:path');
+const { resolvePullRequestTitle } = require('./generate-pr-title.cjs');
 
 const commitsMarker = 'pr-commits';
 const dateMarker = 'pr-date';
@@ -16,39 +17,208 @@ function escapeHtml(value) {
     return String(value).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 }
 
-function formatCommits(commits) {
+function formatCommitShaLink(commit, repositoryUrl = '') {
+    const shortSha = commit.sha.slice(0, 7);
+    const url = commit.html_url || (repositoryUrl ? `${repositoryUrl.replace(/\/+$/, '')}/commit/${commit.sha}` : '');
+
+    return url ? `[\`${shortSha}\`](${url})` : `\`${shortSha}\``;
+}
+
+function formatShortTimestamp(value) {
+    const date = new Date(value);
+
+    if (Number.isNaN(date.getTime())) throw new Error('Invalid date provided for PR timestamp.');
+
+    const parts = new Intl.DateTimeFormat('en-GB', {
+        weekday: 'short',
+        day: 'numeric',
+        month: 'short',
+        year: 'numeric',
+        hour: 'numeric',
+        minute: '2-digit',
+        hour12: true,
+        timeZone: 'Europe/London',
+    }).formatToParts(date);
+
+    const getPart = (type) => parts.find((part) => part.type === type)?.value || '';
+    const dayPeriod = getPart('dayPeriod').toLowerCase();
+
+    return `${getPart('weekday')}, ${getPart('day')} ${getPart('month')} ${getPart('year')} - ${getPart('hour')}:${getPart('minute')} ${dayPeriod}`;
+}
+
+function formatRelativeTimeTag(isoString) {
+    const date = new Date(isoString);
+
+    if (Number.isNaN(date.getTime())) throw new Error('Invalid ISO date for relative-time tag.');
+
+    const iso = date.toISOString();
+
+    return `<relative-time datetime="${iso}">${escapeHtml(formatShortTimestamp(iso))}</relative-time>`;
+}
+
+function extractExistingSection(body, markerName) {
+    const startMarker = `<!-- ${markerName}:start -->`;
+    const endMarker = `<!-- ${markerName}:end -->`;
+    const startIndex = body.indexOf(startMarker);
+    const endIndex = body.indexOf(endMarker);
+
+    if (startIndex < 0 || endIndex < startIndex + startMarker.length) return '';
+
+    return body.slice(startIndex + startMarker.length, endIndex).trim();
+}
+
+function parseExistingTimelineRows(existingSection) {
+    const rows = [];
+
+    for (const line of existingSection.split(/\r?\n/)) {
+        const trimmed = line.trim();
+        if (!trimmed.startsWith('|')) continue;
+
+        const cells = trimmed
+            .split('|')
+            .slice(1, -1)
+            .map((cell) => cell.trim());
+
+        if (cells.length !== 4) continue;
+        if (cells[0] === 'Status' || /^:?-+:?$/.test(cells[0])) continue;
+
+        rows.push({
+            status: cells[0],
+            author: cells[1],
+            timestamp: cells[2],
+            statusUpdated: cells[3],
+        });
+    }
+
+    return rows;
+}
+
+function buildTimelineRow(statusLabel, author, isoTimestamp) {
+    return {
+        status: statusLabel,
+        author,
+        timestamp: formatShortTimestamp(isoTimestamp),
+        statusUpdated: formatRelativeTimeTag(isoTimestamp),
+    };
+}
+
+function formatTimelineTable(pullRequest, existingBody = '', eventContext = {}) {
+    const existingSection = extractExistingSection(existingBody, dateMarker);
+    const rows = parseExistingTimelineRows(existingSection);
+    const defaultAuthor = pullRequest.user?.login ? `@${pullRequest.user.login}` : 'Unknown';
+    const actor = eventContext.sender?.login ? `@${eventContext.sender.login}` : defaultAuthor;
+    const action = eventContext.action || '';
+    const nowIso = new Date().toISOString();
+
+    if (rows.length === 0) {
+        const initialStatus = pullRequest.draft ? '🟡 **Draft Opened**' : '🟢 **Opened**';
+        rows.push(buildTimelineRow(initialStatus, defaultAuthor, pullRequest.created_at));
+    }
+
+    const firstStatus = rows[0].status;
+    const lastStatus = rows[rows.length - 1].status;
+    const startedAsDraft = firstStatus.includes('Draft Opened');
+
+    if (pullRequest.merged_at) {
+        if (!lastStatus.includes('Merged')) {
+            rows.push(buildTimelineRow('🟣 **Merged**', actor, pullRequest.merged_at));
+        }
+    } else if (pullRequest.state === 'closed') {
+        if (!lastStatus.includes('Closed')) {
+            rows.push(buildTimelineRow('🔴 **Closed**', actor, pullRequest.closed_at || nowIso));
+        }
+    } else if (pullRequest.draft) {
+        if (!lastStatus.includes('Draft')) {
+            const draftLabel = startedAsDraft ? '🟡 **Draft Opened**' : '🟡 **Marked as Draft**';
+            rows.push(buildTimelineRow(draftLabel, actor, nowIso));
+        }
+    } else if (action === 'ready_for_review' || lastStatus.includes('Draft')) {
+        const readyLabel = startedAsDraft ? '🟢 **Ready for Review**' : '🟢 **Opened**';
+        if (lastStatus !== readyLabel) {
+            rows.push(buildTimelineRow(readyLabel, actor, nowIso));
+        }
+    }
+
+    const tableLines = [
+        '| Status | Author | Timestamp | Status Updated |',
+        '| :--- | :--- | :--- | :--- |',
+        ...rows.map((row) => `| ${row.status} | ${row.author} | ${row.timestamp} | ${row.statusUpdated} |`),
+    ];
+
+    return tableLines.join('\n');
+}
+
+function formatCommits(commits, repositoryUrl = '') {
     if (!commits.length) return '- No commits yet.';
 
     return commits
         .map((commit) => {
             const subject = commit.commit.message.split(/\r?\n/, 1)[0].trim() || '(empty commit message)';
             const safeSubject = escapeHtml(subject.replace(/`/g, "'"));
+            const shaLink = formatCommitShaLink(commit, repositoryUrl);
 
-            return `- \`${commit.sha.slice(0, 7)}\` ${safeSubject}`;
+            return `- ${shaLink} ${safeSubject}`;
         })
         .join('\n');
 }
 
-function formatCommitDetailsSummary(commits) {
-    const entries = commits
-        .map((commit) => {
-            const lines = commit.commit.message.split(/\r?\n/);
-            const subject = (lines[0] || '').trim();
-            const details = lines.slice(1).join('\n').trim();
+function parseCommitFileSections(rawDetails) {
+    const sections = new Map();
+    let currentFile = null;
+    let currentBullets = [];
 
-            return { subject, details };
-        })
-        .filter((entry) => entry.details.length > 0);
+    const flush = () => {
+        if (currentFile && currentBullets.length > 0) {
+            sections.set(currentFile, currentBullets);
+        }
+    };
 
-    if (!entries.length) return '';
+    for (const line of rawDetails.split(/\r?\n/)) {
+        const trimmed = line.trim();
+        if (!trimmed) continue;
 
-    if (entries.length === 1) {
-        return entries[0].details;
+        const headingMatch = trimmed.match(/^##\s+(.+)$/);
+        if (headingMatch) {
+            flush();
+            currentFile = headingMatch[1].trim().replace(/`/g, "'");
+            currentBullets = [];
+            continue;
+        }
+
+        if (currentFile && /^[-*]\s+/.test(trimmed)) {
+            currentBullets.push(`  ${trimmed}`);
+        }
     }
 
-    return entries
-        .map((entry) => `### ${escapeHtml(entry.subject)}\n\n${entry.details}`)
-        .join('\n\n');
+    flush();
+
+    return sections;
+}
+
+function formatCommitDetailsSummary(commits, repositoryUrl = '') {
+    const latestByFile = new Map();
+
+    for (const commit of commits) {
+        const lines = commit.commit.message.split(/\r?\n/);
+        const rawDetails = lines.slice(1).join('\n').trim();
+        if (!rawDetails) continue;
+
+        const fileSections = parseCommitFileSections(rawDetails);
+        const shaLink = formatCommitShaLink(commit, repositoryUrl);
+
+        for (const [filePath, bullets] of fileSections.entries()) {
+            // Re-setting overwrites older entries so only the latest commit's changes remain per file
+            latestByFile.delete(filePath);
+            latestByFile.set(filePath, { shaLink, bullets });
+        }
+    }
+
+    if (!latestByFile.size) return '';
+
+    return [...latestByFile.entries()]
+        .sort(([a], [b]) => a.localeCompare(b))
+        .map(([filePath, { shaLink, bullets }]) => `- **\`${filePath}\`** (${shaLink})\n${bullets.join('\n')}`)
+        .join('\n');
 }
 
 function categorizeFile(filename) {
@@ -259,40 +429,38 @@ function replaceMarkedSection(body, markerName, content) {
 }
 
 function extractTopPreamble(body) {
-    const firstHeadingIndex = body.search(/^##\s+/m);
+    const templateStartIndex = body.search(/^##\s+(Timeline|Date)\b/m);
 
-    if (firstHeadingIndex <= 0) {
+    if (templateStartIndex <= 0) {
         return { preamble: '', remainingBody: body };
     }
 
-    const preamble = body.slice(0, firstHeadingIndex).trim();
-    const remainingBody = body.slice(firstHeadingIndex);
+    const preamble = body.slice(0, templateStartIndex).trim();
+    const remainingBody = body.slice(templateStartIndex);
 
     return { preamble, remainingBody };
 }
 
-async function buildPullRequestBody(body, commits, createdAt, jobs, summaryContent) {
+async function buildPullRequestBody(body, commits, pullRequest, jobs, summaryContent, eventContext = {}) {
     const { remainingBody } = extractTopPreamble(body);
     let result = remainingBody;
+    const repositoryUrl = pullRequest.base?.repo?.html_url || eventContext.repositoryUrl || '';
 
     if (hasMarkerPair(result, dateMarker)) {
-        const date = new Date(createdAt);
-
-        if (Number.isNaN(date.getTime())) throw new Error('Pull request creation date is invalid.');
-
-        const withDate = replaceMarkedSection(result, dateMarker, date.toLocaleDateString('en-GB'));
+        const timelineContent = formatTimelineTable(pullRequest, result, eventContext);
+        const withDate = replaceMarkedSection(result, dateMarker, timelineContent);
         if (withDate == null) return null;
         result = withDate;
     }
 
     if (hasMarkerPair(result, commitsMarker)) {
-        const withCommits = replaceMarkedSection(result, commitsMarker, formatCommits(commits));
+        const withCommits = replaceMarkedSection(result, commitsMarker, formatCommits(commits, repositoryUrl));
         if (withCommits == null) return null;
         result = withCommits;
     }
 
     if (hasMarkerPair(result, summaryMarker)) {
-        const commitDetails = formatCommitDetailsSummary(commits);
+        const commitDetails = formatCommitDetailsSummary(commits, repositoryUrl);
         const finalSummary = commitDetails || summaryContent;
         const withSummary = replaceMarkedSection(result, summaryMarker, finalSummary);
         if (withSummary == null) return null;
@@ -379,6 +547,7 @@ async function main() {
 
     const apiUrl = (process.env.GITHUB_API_URL || 'https://api.github.com').replace(/\/+$/, '');
     const repositoryPath = `${repository.owner.login}/${repository.name}`;
+    const repositoryUrl = repository.html_url || `https://github.com/${repositoryPath}`;
 
     if (event.workflow_run) {
         const run = event.workflow_run;
@@ -413,19 +582,22 @@ async function main() {
     }
 
     const body = pullRequest.body || '';
-    const needsCommits = hasMarkerPair(body, commitsMarker) || hasMarkerPair(body, summaryMarker);
     const needsSummary = hasMarkerPair(body, summaryMarker);
 
-    const commits = needsCommits
-        ? await fetchPaginated(`${apiUrl}/repos/${repositoryPath}/pulls/${pullRequest.number}/commits`, token)
-        : [];
+    const commits = await fetchPaginated(
+        `${apiUrl}/repos/${repositoryPath}/pulls/${pullRequest.number}/commits`,
+        token,
+    );
 
-    const commitDetailsSummary = needsSummary ? formatCommitDetailsSummary(commits) : '';
+    const commitDetailsSummary = needsSummary ? formatCommitDetailsSummary(commits, repositoryUrl) : '';
     const shouldGenerateFallbackSummary = needsSummary && !commitDetailsSummary;
+    const shouldFetchFiles = shouldGenerateFallbackSummary || commits.length > 1;
 
-    const files = shouldGenerateFallbackSummary
+    const files = shouldFetchFiles
         ? await fetchPaginated(`${apiUrl}/repos/${repositoryPath}/pulls/${pullRequest.number}/files`, token)
         : [];
+
+    const inferredTitle = await resolvePullRequestTitle(token, pullRequest, commits, files);
 
     const summaryContent = shouldGenerateFallbackSummary
         ? await formatSummary(token, pullRequest, commits, files)
@@ -434,9 +606,10 @@ async function main() {
     const updatedBody = await buildPullRequestBody(
         body,
         commits,
-        pullRequest.created_at,
+        pullRequest,
         jobs,
         summaryContent,
+        { action: event.action, sender: event.sender, repositoryUrl },
     );
 
     if (updatedBody == null) {
@@ -445,16 +618,23 @@ async function main() {
         return;
     }
 
-    if (updatedBody === body) {
-        console.log('Generated PR details are already up to date.');
+    const titleChanged = Boolean(inferredTitle && inferredTitle !== pullRequest.title);
+    const bodyChanged = updatedBody !== body;
+
+    if (!titleChanged && !bodyChanged) {
+        console.log('Generated PR title and details are already up to date.');
 
         return;
     }
 
+    const patchPayload = {};
+    if (titleChanged) patchPayload.title = inferredTitle;
+    if (bodyChanged) patchPayload.body = updatedBody;
+
     await requestJson(`${apiUrl}/repos/${repositoryPath}/pulls/${pullRequest.number}`, token, {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ body: updatedBody }),
+        body: JSON.stringify(patchPayload),
     });
 
     console.log(`Updated generated details for PR #${pullRequest.number}.`);
@@ -469,14 +649,22 @@ if (require.main === module) {
 
 module.exports = {
     buildPullRequestBody,
+    buildTimelineRow,
     categorizeFile,
+    extractExistingSection,
     extractTopPreamble,
     formatCommitDetailsSummary,
     formatCommits,
+    formatCommitShaLink,
     formatDeterministicSummary,
+    formatRelativeTimeTag,
+    formatShortTimestamp,
     formatSummary,
     formatTesting,
+    formatTimelineTable,
     generateAiSummary,
     hasMarkerPair,
+    parseCommitFileSections,
+    parseExistingTimelineRows,
     replaceMarkedSection,
 };
