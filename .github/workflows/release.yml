@@ -1,0 +1,70 @@
+name: Per-Action Version Check & Release
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'actions/**'
+  push:
+    branches: [main]
+    paths:
+      - 'actions/**'
+
+permissions:
+  contents: write
+
+jobs:
+  detect-changed-actions:
+    runs-on: ubuntu-latest
+    outputs:
+      actions: ${{ steps.filter.outputs.changes }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dorny/paths-filter@v3
+        id: filter
+        with:
+          filters: |
+            check-version-bump:
+              - 'actions/check-version-bump/**'
+            create-release-on-merge:
+              - 'actions/create-release-on-merge/**'
+            update-pr-description:
+              - 'actions/update-pr-description/**'
+
+  check-version:
+    needs: detect-changed-actions
+    if: github.event_name == 'pull_request' && needs.detect-changed-actions.outputs.actions != '[]'
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        action: ${{ fromJson(needs.detect-changed-actions.outputs.actions) }}
+    steps:
+      - uses: ./actions/check-version-bump
+        with:
+          package-path: actions/${{ matrix.action }}/package.json
+          tag-prefix: ${{ matrix.action }}/v
+
+  publish-and-tag:
+    needs: detect-changed-actions
+    if: github.event_name == 'push' && needs.detect-changed-actions.outputs.actions != '[]'
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        action: ${{ fromJson(needs.detect-changed-actions.outputs.actions) }}
+    steps:
+      - id: release
+        uses: ./actions/create-release-on-merge
+        with:
+          package-path: actions/${{ matrix.action }}/package.json
+          tag-prefix: ${{ matrix.action }}/v
+
+      - name: Update floating major tag
+        shell: bash
+        env:
+          FULL_TAG: ${{ steps.release.outputs.tag-name }} # e.g. update-pr-description/v1.0.0
+        run: |
+          MAJOR_TAG="${FULL_TAG%%.*}"                  # e.g. update-pr-description/v1
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git tag -fa "$MAJOR_TAG" -m "Update $MAJOR_TAG to $FULL_TAG"
+          git push origin "$MAJOR_TAG" --force
