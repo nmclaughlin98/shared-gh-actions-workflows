@@ -259,14 +259,14 @@ function replaceMarkedSection(body, markerName, content) {
 }
 
 function extractTopPreamble(body) {
-    const firstHeadingIndex = body.search(/^##\s+/m);
+    const templateStartIndex = body.search(/^##\s+Date\b/m);
 
-    if (firstHeadingIndex <= 0) {
+    if (templateStartIndex <= 0) {
         return { preamble: '', remainingBody: body };
     }
 
-    const preamble = body.slice(0, firstHeadingIndex).trim();
-    const remainingBody = body.slice(firstHeadingIndex);
+    const preamble = body.slice(0, templateStartIndex).trim();
+    const remainingBody = body.slice(templateStartIndex);
 
     return { preamble, remainingBody };
 }
