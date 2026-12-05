@@ -1,0 +1,17 @@
+name: 'Update PR Description'
+description: 'Updates generated pull request details using update-pr-body.cjs'
+
+inputs:
+  github-token:
+    description: 'GitHub token with pull-requests: write and models: read permissions'
+    required: false
+    default: ${{ github.token }}
+
+runs:
+  using: 'composite'
+  steps:
+    - name: Update generated PR details
+      shell: bash
+      env:
+        GITHUB_TOKEN: ${{ inputs.github-token }}
+      run: node "${{ github.action_path }}/update-pr-body.cjs"
