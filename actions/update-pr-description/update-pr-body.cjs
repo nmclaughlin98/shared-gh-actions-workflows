@@ -1,8 +1,9 @@
 const fs = require('node:fs/promises');
 const path = require('node:path');
+const { resolvePullRequestTitle } = require('./generate-pr-title.cjs');
 
 const commitsMarker = 'pr-commits';
-const overviewMarker = 'pr-overview';
+const dateMarker = 'pr-date';
 const summaryMarker = 'pr-summary';
 const testingMarker = 'pr-testing';
 const pageSize = 100;
@@ -102,7 +103,7 @@ function buildTimelineRow(statusLabel, author, isoTimestamp) {
 }
 
 function formatTimelineTable(pullRequest, existingBody = '', eventContext = {}) {
-    const existingSection = extractExistingSection(existingBody, overviewMarker);
+    const existingSection = extractExistingSection(existingBody, dateMarker);
     const rows = parseExistingTimelineRows(existingSection);
     const defaultAuthor = pullRequest.user?.login ? `@${pullRequest.user.login}` : 'Unknown';
     const actor = eventContext.sender?.login ? `@${eventContext.sender.login}` : defaultAuthor;
@@ -443,9 +444,9 @@ async function buildPullRequestBody(body, commits, pullRequest, jobs, summaryCon
     let result = remainingBody;
     const repositoryUrl = pullRequest.base?.repo?.html_url || eventContext.repositoryUrl || '';
 
-    if (hasMarkerPair(result, overviewMarker)) {
+    if (hasMarkerPair(result, dateMarker)) {
         const timelineContent = formatTimelineTable(pullRequest, result, eventContext);
-        const withDate = replaceMarkedSection(result, overviewMarker, timelineContent);
+        const withDate = replaceMarkedSection(result, dateMarker, timelineContent);
         if (withDate == null) return null;
         result = withDate;
     }
@@ -579,19 +580,22 @@ async function main() {
     }
 
     const body = pullRequest.body || '';
-    const needsCommits = hasMarkerPair(body, commitsMarker) || hasMarkerPair(body, summaryMarker);
     const needsSummary = hasMarkerPair(body, summaryMarker);
 
-    const commits = needsCommits
-        ? await fetchPaginated(`${apiUrl}/repos/${repositoryPath}/pulls/${pullRequest.number}/commits`, token)
-        : [];
+    const commits = await fetchPaginated(
+        `${apiUrl}/repos/${repositoryPath}/pulls/${pullRequest.number}/commits`,
+        token,
+    );
 
     const commitDetailsSummary = needsSummary ? formatCommitDetailsSummary(commits, repositoryUrl) : '';
     const shouldGenerateFallbackSummary = needsSummary && !commitDetailsSummary;
+    const shouldFetchFiles = shouldGenerateFallbackSummary || commits.length > 1;
 
-    const files = shouldGenerateFallbackSummary
+    const files = shouldFetchFiles
         ? await fetchPaginated(`${apiUrl}/repos/${repositoryPath}/pulls/${pullRequest.number}/files`, token)
         : [];
+
+    const inferredTitle = await resolvePullRequestTitle(token, pullRequest, commits, files);
 
     const summaryContent = shouldGenerateFallbackSummary
         ? await formatSummary(token, pullRequest, commits, files)
@@ -612,16 +616,23 @@ async function main() {
         return;
     }
 
-    if (updatedBody === body) {
-        console.log('Generated PR details are already up to date.');
+    const titleChanged = Boolean(inferredTitle && inferredTitle !== pullRequest.title);
+    const bodyChanged = updatedBody !== body;
+
+    if (!titleChanged && !bodyChanged) {
+        console.log('Generated PR title and details are already up to date.');
 
         return;
     }
 
+    const patchPayload = {};
+    if (titleChanged) patchPayload.title = inferredTitle;
+    if (bodyChanged) patchPayload.body = updatedBody;
+
     await requestJson(`${apiUrl}/repos/${repositoryPath}/pulls/${pullRequest.number}`, token, {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ body: updatedBody }),
+        body: JSON.stringify(patchPayload),
     });
 
     console.log(`Updated generated details for PR #${pullRequest.number}.`);
