@@ -115,9 +115,7 @@ function formatTimelineTable(pullRequest, existingBody = '', eventContext = {}) 
         rows.push(buildTimelineRow(initialStatus, defaultAuthor, pullRequest.created_at));
     }
 
-    const firstStatus = rows[0].status;
     const lastStatus = rows[rows.length - 1].status;
-    const startedAsDraft = firstStatus.includes('Draft Opened');
 
     if (pullRequest.merged_at) {
         if (!lastStatus.includes('Merged')) {
@@ -129,11 +127,10 @@ function formatTimelineTable(pullRequest, existingBody = '', eventContext = {}) 
         }
     } else if (pullRequest.draft) {
         if (!lastStatus.includes('Draft')) {
-            const draftLabel = startedAsDraft ? '🟡 **Draft Opened**' : '🟡 **Marked as Draft**';
-            rows.push(buildTimelineRow(draftLabel, actor, nowIso));
+            rows.push(buildTimelineRow('🟡 **Marked as Draft**', actor, nowIso));
         }
     } else if (action === 'ready_for_review' || lastStatus.includes('Draft')) {
-        const readyLabel = startedAsDraft ? '🟢 **Ready for Review**' : '🟢 **Opened**';
+        const readyLabel = '🟢 **Ready for Review**';
         if (lastStatus !== readyLabel) {
             rows.push(buildTimelineRow(readyLabel, actor, nowIso));
         }
