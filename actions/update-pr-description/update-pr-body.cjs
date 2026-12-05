@@ -16,6 +16,130 @@ function escapeHtml(value) {
     return String(value).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 }
 
+function formatShortTimestamp(value) {
+    const date = new Date(value);
+
+    if (Number.isNaN(date.getTime())) throw new Error('Invalid date provided for PR timestamp.');
+
+    const parts = new Intl.DateTimeFormat('en-GB', {
+        weekday: 'short',
+        day: 'numeric',
+        month: 'short',
+        year: 'numeric',
+        hour: 'numeric',
+        minute: '2-digit',
+        hour12: true,
+        timeZone: 'Europe/London',
+    }).formatToParts(date);
+
+    const getPart = (type) => parts.find((part) => part.type === type)?.value || '';
+    const dayPeriod = getPart('dayPeriod').toLowerCase();
+
+    return `${getPart('weekday')}, ${getPart('day')} ${getPart('month')} ${getPart('year')} - ${getPart('hour')}:${getPart('minute')} ${dayPeriod}`;
+}
+
+function formatRelativeTimeTag(isoString) {
+    const date = new Date(isoString);
+
+    if (Number.isNaN(date.getTime())) throw new Error('Invalid ISO date for relative-time tag.');
+
+    const iso = date.toISOString();
+
+    return `<relative-time datetime="${iso}">${escapeHtml(formatShortTimestamp(iso))}</relative-time>`;
+}
+
+function extractExistingSection(body, markerName) {
+    const startMarker = `<!-- ${markerName}:start -->`;
+    const endMarker = `<!-- ${markerName}:end -->`;
+    const startIndex = body.indexOf(startMarker);
+    const endIndex = body.indexOf(endMarker);
+
+    if (startIndex < 0 || endIndex < startIndex + startMarker.length) return '';
+
+    return body.slice(startIndex + startMarker.length, endIndex).trim();
+}
+
+function parseExistingTimelineRows(existingSection) {
+    const rows = [];
+
+    for (const line of existingSection.split(/\r?\n/)) {
+        const trimmed = line.trim();
+        if (!trimmed.startsWith('|')) continue;
+
+        const cells = trimmed
+            .split('|')
+            .slice(1, -1)
+            .map((cell) => cell.trim());
+
+        if (cells.length !== 4) continue;
+        if (cells[0] === 'Status' || /^:?-+:?$/.test(cells[0])) continue;
+
+        rows.push({
+            status: cells[0],
+            author: cells[1],
+            timestamp: cells[2],
+            statusUpdated: cells[3],
+        });
+    }
+
+    return rows;
+}
+
+function buildTimelineRow(statusLabel, author, isoTimestamp) {
+    return {
+        status: statusLabel,
+        author,
+        timestamp: formatShortTimestamp(isoTimestamp),
+        statusUpdated: formatRelativeTimeTag(isoTimestamp),
+    };
+}
+
+function formatTimelineTable(pullRequest, existingBody = '', eventContext = {}) {
+    const existingSection = extractExistingSection(existingBody, dateMarker);
+    const rows = parseExistingTimelineRows(existingSection);
+    const defaultAuthor = pullRequest.user?.login ? `@${pullRequest.user.login}` : 'Unknown';
+    const actor = eventContext.sender?.login ? `@${eventContext.sender.login}` : defaultAuthor;
+    const action = eventContext.action || '';
+    const nowIso = new Date().toISOString();
+
+    if (rows.length === 0) {
+        const initialStatus = pullRequest.draft ? '🟡 **Draft Opened**' : '🟢 **Opened**';
+        rows.push(buildTimelineRow(initialStatus, defaultAuthor, pullRequest.created_at));
+    }
+
+    const firstStatus = rows[0].status;
+    const lastStatus = rows[rows.length - 1].status;
+    const startedAsDraft = firstStatus.includes('Draft Opened');
+
+    if (pullRequest.merged_at) {
+        if (!lastStatus.includes('Merged')) {
+            rows.push(buildTimelineRow('🟣 **Merged**', actor, pullRequest.merged_at));
+        }
+    } else if (pullRequest.state === 'closed') {
+        if (!lastStatus.includes('Closed')) {
+            rows.push(buildTimelineRow('🔴 **Closed**', actor, pullRequest.closed_at || nowIso));
+        }
+    } else if (pullRequest.draft) {
+        if (!lastStatus.includes('Draft')) {
+            const draftLabel = startedAsDraft ? '🟡 **Draft Opened**' : '🟡 **Marked as Draft**';
+            rows.push(buildTimelineRow(draftLabel, actor, nowIso));
+        }
+    } else if (action === 'ready_for_review' || lastStatus.includes('Draft')) {
+        const readyLabel = startedAsDraft ? '🟢 **Ready for Review**' : '🟢 **Opened**';
+        if (lastStatus !== readyLabel) {
+            rows.push(buildTimelineRow(readyLabel, actor, nowIso));
+        }
+    }
+
+    const tableLines = [
+        '| Status | Author | Timestamp | Status Updated |',
+        '| :--- | :--- | :--- | :--- |',
+        ...rows.map((row) => `| ${row.status} | ${row.author} | ${row.timestamp} | ${row.statusUpdated} |`),
+    ];
+
+    return tableLines.join('\n');
+}
+
 function formatCommits(commits) {
     if (!commits.length) return '- No commits yet.';
 
@@ -264,7 +388,7 @@ function replaceMarkedSection(body, markerName, content) {
 }
 
 function extractTopPreamble(body) {
-    const templateStartIndex = body.search(/^##\s+Date\b/m);
+    const templateStartIndex = body.search(/^##\s+(Timeline|Date)\b/m);
 
     if (templateStartIndex <= 0) {
         return { preamble: '', remainingBody: body };
@@ -276,16 +400,13 @@ function extractTopPreamble(body) {
     return { preamble, remainingBody };
 }
 
-async function buildPullRequestBody(body, commits, createdAt, jobs, summaryContent) {
+async function buildPullRequestBody(body, commits, pullRequest, jobs, summaryContent, eventContext = {}) {
     const { remainingBody } = extractTopPreamble(body);
     let result = remainingBody;
 
     if (hasMarkerPair(result, dateMarker)) {
-        const date = new Date(createdAt);
-
-        if (Number.isNaN(date.getTime())) throw new Error('Pull request creation date is invalid.');
-
-        const withDate = replaceMarkedSection(result, dateMarker, date.toLocaleDateString('en-GB'));
+        const timelineContent = formatTimelineTable(pullRequest, result, eventContext);
+        const withDate = replaceMarkedSection(result, dateMarker, timelineContent);
         if (withDate == null) return null;
         result = withDate;
     }
@@ -439,9 +560,10 @@ async function main() {
     const updatedBody = await buildPullRequestBody(
         body,
         commits,
-        pullRequest.created_at,
+        pullRequest,
         jobs,
         summaryContent,
+        { action: event.action, sender: event.sender },
     );
 
     if (updatedBody == null) {
@@ -474,14 +596,20 @@ if (require.main === module) {
 
 module.exports = {
     buildPullRequestBody,
+    buildTimelineRow,
     categorizeFile,
+    extractExistingSection,
     extractTopPreamble,
     formatCommitDetailsSummary,
     formatCommits,
     formatDeterministicSummary,
+    formatRelativeTimeTag,
+    formatShortTimestamp,
     formatSummary,
     formatTesting,
+    formatTimelineTable,
     generateAiSummary,
     hasMarkerPair,
+    parseExistingTimelineRows,
     replaceMarkedSection,
 };
