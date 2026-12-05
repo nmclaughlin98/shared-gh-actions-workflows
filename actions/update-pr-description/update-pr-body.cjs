@@ -33,21 +33,26 @@ function formatCommitDetailsSummary(commits) {
     const entries = commits
         .map((commit) => {
             const lines = commit.commit.message.split(/\r?\n/);
-            const subject = (lines[0] || '').trim();
-            const details = lines.slice(1).join('\n').trim();
+            const subject = (lines[0] || '').trim() || '(empty commit message)';
+            const rawDetails = lines.slice(1).join('\n').trim();
+            const details = rawDetails.replace(/^##\s+/gm, '#### ');
 
-            return { subject, details };
+            return {
+                shortSha: commit.sha.slice(0, 7),
+                subject,
+                details,
+            };
         })
         .filter((entry) => entry.details.length > 0);
 
     if (!entries.length) return '';
 
-    if (entries.length === 1) {
-        return entries[0].details;
-    }
-
     return entries
-        .map((entry) => `### ${escapeHtml(entry.subject)}\n\n${entry.details}`)
+        .map((entry) => {
+            const safeSubject = escapeHtml(entry.subject.replace(/`/g, "'"));
+
+            return `### \`${entry.shortSha}\` ${safeSubject}\n\n${entry.details}`;
+        })
         .join('\n\n');
 }
 
