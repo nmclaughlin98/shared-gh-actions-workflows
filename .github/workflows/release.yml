@@ -39,6 +39,8 @@ jobs:
       matrix:
         action: ${{ fromJson(needs.detect-changed-actions.outputs.actions) }}
     steps:
+      - uses: actions/checkout@v7
+
       - uses: ./actions/check-version-bump
         with:
           package-path: actions/${{ matrix.action }}/package.json
@@ -52,6 +54,8 @@ jobs:
       matrix:
         action: ${{ fromJson(needs.detect-changed-actions.outputs.actions) }}
     steps:
+      - uses: actions/checkout@v7
+
       - id: release
         uses: ./actions/create-release-on-merge
         with:
